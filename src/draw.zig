@@ -1234,7 +1234,11 @@ fn drawSettings(self: *App, win: vaxis.Window, arena: Allocator) void {
         }
         if (pinned) {
             val_style.dim = true;
-            val = std.fmt.allocPrint(arena, "{s}init.lua  {s}", .{ if (self.cfg.symbols) "\u{f023} " else "", val }) catch val;
+            const pl = settingPinLine(self, item);
+            val = if (pl > 0)
+                std.fmt.allocPrint(arena, "{s}init.lua:{d}  {s}", .{ if (self.cfg.symbols) "\u{f023} " else "", pl, val }) catch val
+            else
+                std.fmt.allocPrint(arena, "{s}init.lua  {s}", .{ if (self.cfg.symbols) "\u{f023} " else "", val }) catch val;
         }
         const vw = win.gwidth(val);
         if (vw + 30 <= line.width) {
@@ -1252,10 +1256,13 @@ fn drawSettings(self: *App, win: vaxis.Window, arena: Allocator) void {
             inner.writeCell(c, list_h, .{ .char = .{ .grapheme = "─", .width = 1 }, .style = faint });
         }
         const item = S.items[self.set_sel];
-        const say = if (settingPinned(self, item))
-            fmtL(self, arena, "Steht in deiner init.lua und gilt von dort, ändern geht nur dort. {s}", "Set in your init.lua and applied from there, change it there. {s}", .{item.say.in(self.lang)})
-        else
-            item.say.in(self.lang);
+        const say = if (settingPinned(self, item)) blk: {
+            const pl = settingPinLine(self, item);
+            break :blk if (pl > 0)
+                fmtL(self, arena, "Steht in deiner init.lua (Zeile {d}) — O öffnet sie dort. {s}", "Set in your init.lua (line {d}) — press O to open it there. {s}", .{ pl, item.say.in(self.lang) })
+            else
+                fmtL(self, arena, "Steht in deiner init.lua — O öffnet sie. {s}", "Set in your init.lua — press O to open it. {s}", .{item.say.in(self.lang)});
+        } else item.say.in(self.lang);
         const box = inner.child(.{ .x_off = 2, .y_off = list_h + 1, .width = inner.width -| 4, .height = 2 });
         _ = box.printSegment(.{ .text = say, .style = .{ .bg = bg, .dim = true } }, .{ .wrap = .word });
     }
@@ -1264,6 +1271,11 @@ fn drawSettings(self: *App, win: vaxis.Window, arena: Allocator) void {
 fn settingPinned(self: *const App, item: iro.settings.Item) bool {
     if (item.cmd) |c| return self.cfg.keyPinned(c);
     return item.lua.len > 0 and self.cfg.isPinned(item.lua);
+}
+
+fn settingPinLine(self: *const App, item: iro.settings.Item) u32 {
+    if (item.cmd) |c| return self.cfg.keyPinLine(c);
+    return if (item.lua.len > 0) self.cfg.pinLine(item.lua) else 0;
 }
 
 /// About: line by line, character by character, as if just decrypted.
@@ -1501,6 +1513,7 @@ fn currentHints(self: *App, arena: Allocator) []const Hint {
         .{ .key = "Enter", .label = .{ .de = "Ändern", .en = "Change" } },
         .{ .key = "←→", .label = .{ .de = "Durchschalten", .en = "Cycle" } },
         .{ .key = "Entf", .key_en = "Del", .label = .{ .de = "Vorgabe", .en = "Default" } },
+        .{ .key = "O", .label = .{ .de = "init.lua", .en = "init.lua" } },
         .{ .key = "Esc", .label = .{ .de = "Schließen", .en = "Close" } },
     };
     if (self.menu_open) return &.{

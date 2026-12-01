@@ -905,7 +905,9 @@ pub const Config = struct {
     slots: [cmd_count]BindingSlot = defaultSlots(),
     /// What init.lua sets itself (see `isPinned`, `keyPinned`).
     pinned: [pin_names.len]bool = @splat(false),
+    pinned_lines: [pin_names.len]u32 = @splat(0),
     pinned_keys: [cmd_count]bool = @splat(false),
+    pinned_key_lines: [cmd_count]u32 = @splat(0),
     /// Which file `err_msg` comes from.
     err_src: []const u8 = "init.lua",
     err_msg: ?[]u8 = null,
@@ -1084,7 +1086,7 @@ pub const Config = struct {
         // Map German names onto the English ones. Per layer, so a German init.lua
         // still wins against an English gewaehlt.lua.
         applyAliases(L);
-        if (pins) cfg.recordPins(L);
+        if (pins) cfg.recordPins(L, raw);
 
         if (readGlobalBool(L, "hints")) |maybe| {
             if (maybe) |v| cfg.hints_on = v;
@@ -1123,8 +1125,9 @@ pub const Config = struct {
         cfg.readColorTable(gpa, L);
     }
 
-    /// What does this layer set itself? Only check whether something is there.
-    fn recordPins(cfg: *Config, L: *lua_State) void {
+    /// What does this layer set itself? Only check whether something is there,
+    /// and remember on which 1-based line in `raw` it was assigned.
+    fn recordPins(cfg: *Config, L: *lua_State, raw: []const u8) void {
         for (pin_names, 0..) |name, i| {
             cfg.pinned[i] = rawGlobal(L, name.ptr) != LUA_TNIL;
             luaPop(L, 1);
@@ -1137,6 +1140,29 @@ pub const Config = struct {
             }
         }
         luaPop(L, 1);
+        cfg.pinned_lines = @splat(0);
+        cfg.pinned_key_lines = @splat(0);
+        scanLuaPinLines(cfg, raw);
+    }
+
+    fn setPinLine(self: *Config, name: []const u8, line: u32) void {
+        const want = canonical(name);
+        for (pin_names, 0..) |n, i| {
+            if (std.mem.eql(u8, n, want)) {
+                self.pinned_lines[i] = line;
+                return;
+            }
+        }
+    }
+
+    fn setKeyPinLine(self: *Config, name: []const u8, line: u32) void {
+        const want = canonical(name);
+        for (cmd_specs, 0..) |spec, i| {
+            if (std.mem.eql(u8, spec.lua_key, want)) {
+                self.pinned_key_lines[i] = line;
+                return;
+            }
+        }
     }
 
     /// Does init.lua set this itself? Then a click on the settings page has no
@@ -1149,8 +1175,23 @@ pub const Config = struct {
         return false;
     }
 
+    /// 1-based line in init.lua where `name` is set, or 0 if not pinned / unknown.
+    pub fn pinLine(self: *const Config, name: []const u8) u32 {
+        const want = canonical(name);
+        for (pin_names, 0..) |n, i| {
+            if (std.mem.eql(u8, n, want)) return if (self.pinned[i]) self.pinned_lines[i] else 0;
+        }
+        return 0;
+    }
+
     pub fn keyPinned(self: *const Config, cmd: Cmd) bool {
         return self.pinned_keys[slotIndex(cmd)];
+    }
+
+    /// 1-based line in init.lua where `cmd`'s key is set, or 0 if not pinned / unknown.
+    pub fn keyPinLine(self: *const Config, cmd: Cmd) u32 {
+        const idx = slotIndex(cmd);
+        return if (self.pinned_keys[idx]) self.pinned_key_lines[idx] else 0;
     }
 
     /// Switch (true/false) by Lua name, for the settings page.
@@ -1945,6 +1986,192 @@ fn rawField(L: *lua_State, name: [*:0]const u8) c_int {
     return lua_rawget(L, -2);
 }
 
+const LuaTokKind = enum { ident, eq, dot, lbrace, rbrace, other };
+const LuaTok = struct {
+    kind: LuaTokKind,
+    text: []const u8,
+    line: u32,
+};
+
+fn luaLongBracket(s: []const u8) ?usize {
+    if (s.len < 2 or s[0] != '[') return null;
+    var eqs: usize = 0;
+    while (1 + eqs < s.len and s[1 + eqs] == '=') : (eqs += 1) {}
+    if (1 + eqs < s.len and s[1 + eqs] == '[') return eqs;
+    return null;
+}
+
+fn skipLuaLongBracket(s: []const u8, start: usize, eqs: usize, line: *u32) usize {
+    var i = start + 2 + eqs;
+    while (i < s.len) {
+        if (s[i] == '\n') {
+            line.* +|= 1;
+            i += 1;
+            continue;
+        }
+        if (s[i] == ']' and i + 1 + eqs < s.len and s[i + 1 + eqs] == ']') {
+            var ok = true;
+            for (s[i + 1 .. i + 1 + eqs]) |ch| {
+                if (ch != '=') {
+                    ok = false;
+                    break;
+                }
+            }
+            if (ok) return i + 2 + eqs;
+        }
+        i += 1;
+    }
+    return s.len;
+}
+
+fn nextLuaTok(raw: []const u8, pos: *usize, line: *u32) ?LuaTok {
+    while (pos.* < raw.len) {
+        const c = raw[pos.*];
+        switch (c) {
+            ' ', '\t', '\r', '\x0b', '\x0c' => {
+                pos.* += 1;
+                continue;
+            },
+            '\n' => {
+                line.* +|= 1;
+                pos.* += 1;
+                continue;
+            },
+            '-' => if (pos.* + 1 < raw.len and raw[pos.* + 1] == '-') {
+                if (luaLongBracket(raw[pos.* + 2 ..])) |eqs| {
+                    pos.* = skipLuaLongBracket(raw, pos.* + 2, eqs, line);
+                } else {
+                    pos.* += 2;
+                    while (pos.* < raw.len and raw[pos.*] != '\n') : (pos.* += 1) {}
+                }
+                continue;
+            } else {
+                pos.* += 1;
+                return .{ .kind = .other, .text = "-", .line = line.* };
+            },
+            '[' => if (luaLongBracket(raw[pos.*..])) |eqs| {
+                const tline = line.*;
+                pos.* = skipLuaLongBracket(raw, pos.*, eqs, line);
+                return .{ .kind = .other, .text = "", .line = tline };
+            } else {
+                pos.* += 1;
+                return .{ .kind = .other, .text = "[", .line = line.* };
+            },
+            '\'', '"' => {
+                const quote = c;
+                const tline = line.*;
+                pos.* += 1;
+                while (pos.* < raw.len) {
+                    const ch = raw[pos.*];
+                    pos.* += 1;
+                    if (ch == '\n') line.* +|= 1;
+                    if (ch == '\\' and pos.* < raw.len) {
+                        if (raw[pos.*] == '\n') line.* +|= 1;
+                        pos.* += 1;
+                        continue;
+                    }
+                    if (ch == quote) break;
+                }
+                return .{ .kind = .other, .text = "", .line = tline };
+            },
+            '=', '~', '<', '>' => {
+                const tline = line.*;
+                if (pos.* + 1 < raw.len and raw[pos.* + 1] == '=') {
+                    pos.* += 2;
+                    return .{ .kind = .other, .text = "", .line = tline };
+                }
+                pos.* += 1;
+                return if (c == '=')
+                    .{ .kind = .eq, .text = "=", .line = tline }
+                else
+                    .{ .kind = .other, .text = "", .line = tline };
+            },
+            '.' => {
+                const tline = line.*;
+                if (pos.* + 1 < raw.len and (raw[pos.* + 1] == '.' or std.ascii.isDigit(raw[pos.* + 1]))) {
+                    pos.* += 1;
+                    while (pos.* < raw.len and (raw[pos.*] == '.' or std.ascii.isAlphanumeric(raw[pos.*]))) : (pos.* += 1) {}
+                    return .{ .kind = .other, .text = "", .line = tline };
+                }
+                pos.* += 1;
+                return .{ .kind = .dot, .text = ".", .line = tline };
+            },
+            '{' => {
+                pos.* += 1;
+                return .{ .kind = .lbrace, .text = "{", .line = line.* };
+            },
+            '}' => {
+                pos.* += 1;
+                return .{ .kind = .rbrace, .text = "}", .line = line.* };
+            },
+            else => {
+                if (std.ascii.isAlphabetic(c) or c == '_') {
+                    const start = pos.*;
+                    const tline = line.*;
+                    while (pos.* < raw.len and (std.ascii.isAlphanumeric(raw[pos.*]) or raw[pos.*] == '_')) : (pos.* += 1) {}
+                    return .{ .kind = .ident, .text = raw[start..pos.*], .line = tline };
+                }
+                pos.* += 1;
+                return .{ .kind = .other, .text = "", .line = line.* };
+            },
+        }
+    }
+    return null;
+}
+
+/// Scans `init.lua` tokens without allocating to find the 1-based line numbers
+/// of top-level settings and `keys` entries. Only values actually confirmed as
+/// non-nil by Lua (`pinned`, `pinned_keys`) expose these line numbers.
+fn scanLuaPinLines(cfg: *Config, raw: []const u8) void {
+    var pos: usize = 0;
+    var line: u32 = 1;
+    var depth: usize = 0;
+    var in_keys_table = false;
+    var pending_keys_eq = false;
+    var t0: ?LuaTok = null;
+    var t1: ?LuaTok = null;
+    var t2: ?LuaTok = null;
+
+    while (nextLuaTok(raw, &pos, &line)) |tok| {
+        if (tok.kind == .eq) {
+            if (t2) |prev| if (prev.kind == .ident) {
+                if (depth == 0) {
+                    const after_dot = if (t1) |p1| p1.kind == .dot else false;
+                    const after_local = if (t1) |p1| (p1.kind == .ident and std.mem.eql(u8, p1.text, "local")) else false;
+                    if (after_dot) {
+                        if (t0) |p0| if (p0.kind == .ident and std.mem.eql(u8, canonical(p0.text), "keys")) {
+                            cfg.setKeyPinLine(prev.text, prev.line);
+                        };
+                    } else if (!after_local) {
+                        cfg.setPinLine(prev.text, prev.line);
+                        if (std.mem.eql(u8, canonical(prev.text), "keys")) pending_keys_eq = true;
+                    }
+                } else if (depth == 1 and in_keys_table) {
+                    const after_dot = if (t1) |p1| p1.kind == .dot else false;
+                    if (!after_dot) cfg.setKeyPinLine(prev.text, prev.line);
+                }
+            };
+        }
+        switch (tok.kind) {
+            .lbrace => {
+                if (depth == 0 and pending_keys_eq) in_keys_table = true;
+                pending_keys_eq = false;
+                depth += 1;
+            },
+            .rbrace => {
+                pending_keys_eq = false;
+                if (depth > 0) depth -= 1;
+                if (depth == 0) in_keys_table = false;
+            },
+            .eq => {},
+            else => pending_keys_eq = false,
+        }
+        t0 = t1;
+        t1 = t2;
+        t2 = tok;
+    }
+}
+
 // ───────────── Tests ─────────────
 
 test "default config and key bind parser" {
@@ -2353,4 +2580,32 @@ test "theme, switches and automatic colours" {
     defer rice.deinit(gpa);
     try std.testing.expect(rice.err_msg == null);
     try std.testing.expect(!rice.minimap and !rice.animations and rice.wrap);
+}
+
+test "pinned settings record their exact 1-based line in init.lua" {
+    const gpa = std.testing.allocator;
+    const src =
+        \\-- minimap = false
+        \\--[[
+        \\minimap = false
+        \\]]
+        \\local wrap = true
+        \\minimap = true
+        \\baum_beim_start = true
+        \\keys = {
+        \\    save = "Ctrl+S",
+        \\    hilfe = "F8",
+        \\}
+        \\keys.beenden = "Ctrl+Q"
+    ;
+    var cfg = try Config.loadLayered(gpa, "tab_width = 2\n", src);
+    defer cfg.deinit(gpa);
+    try std.testing.expect(cfg.err_msg == null);
+    try std.testing.expectEqual(@as(u32, 6), cfg.pinLine("minimap"));
+    try std.testing.expectEqual(@as(u32, 7), cfg.pinLine("tree_on_start"));
+    try std.testing.expectEqual(@as(u32, 0), cfg.pinLine("wrap"));
+    try std.testing.expectEqual(@as(u32, 0), cfg.pinLine("tab_width")); // from gewaehlt.lua, not pinned
+    try std.testing.expectEqual(@as(u32, 9), cfg.keyPinLine(.save));
+    try std.testing.expectEqual(@as(u32, 10), cfg.keyPinLine(.help));
+    try std.testing.expectEqual(@as(u32, 12), cfg.keyPinLine(.quit));
 }

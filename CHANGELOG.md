@@ -7,6 +7,7 @@ All notable changes to iro are documented here. The format follows
 ## [Unreleased]
 
 ### Added
+- Settings locked by `init.lua` now show the line number where they are set (`init.lua:8`), and pressing `O` on the settings page opens `init.lua` right at that line.
 - Hex color literals (`#RRGGBB`, `#RRGGBBAA`, `rgb(RRGGBB)`, `rgba(RRGGBBAA)`) are highlighted directly in their own color with automatic contrast (`color_preview = false` disables it).
 
 ### Fixed

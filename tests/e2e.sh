@@ -684,7 +684,7 @@ t new-session -d -x 100 -y 34 "env XDG_STATE_HOME='$XDG_STATE_HOME' XDG_CONFIG_H
 sleep 2.2
 keys Escape; keys e; sleep 0.2
 ok "Page with headings and values"  'screen | grep -q "Einstellungen" && screen | grep -q "Aussehen" && screen | grep -q "Farbsatz .*‹ terminal ›"'
-ok "Lock for a value from init.lua"    'screen | grep -q "Minimap .*init.lua"'
+ok "Lock for a value from init.lua"    'screen | grep -q "Minimap .*init.lua:1"'
 keys Right; sleep 0.2
 ok "Theme switches and is remembered" 'screen | grep -q "‹ mohawk ›" && grep -q "theme = \"mohawk\"" "$G"'
 keys Down; keys Down; keys Down; keys Down; keys Enter
@@ -710,6 +710,13 @@ keys F7; sleep 0.3
 ok "init.lua beats the clicks" '! screen | grep -q "# iro – Hilfe"'
 keys F8; sleep 0.3
 ok "init.lua key applies"              'screen | grep -q "# iro – Hilfe"'
+keys C-q; sleep 0.3
+printf -- '-- header\n-- note\nminimap = true\n' > "$XDG_CONFIG_HOME/iro/init.lua"
+start "$E/baum/a.txt"
+keys Escape; keys e; sleep 0.2
+ok "Pinned setting shows init.lua:3"   'screen | grep -q "Minimap .*init.lua:3"'
+keys Down; keys Down; keys Down; keys Down; keys O; sleep 0.3
+ok "Pressing O jumps to line 3 of init.lua" 'screen | tail -1 | grep -q "init.lua" && screen | tail -1 | grep -q "Zeile 3,"'
 keys C-q; sleep 0.3
 rm -f "$XDG_CONFIG_HOME/iro/init.lua" "$G"
 

@@ -919,6 +919,10 @@ pub const App = struct {
     }
 
     fn openConfigFile(self: *App) void {
+        self.openConfigAtLine(0);
+    }
+
+    fn openConfigAtLine(self: *App, line_1based: u32) void {
         var buf: [Io.Dir.max_path_bytes]u8 = undefined;
         const path = self.configPath(&buf) orelse return self.say(true, "Kein Config-Ordner gefunden", "No config folder found", .{});
         const cwd = Io.Dir.cwd();
@@ -930,6 +934,15 @@ pub const App = struct {
         }
         const owned = self.gpa.dupe(u8, path) catch return self.sayOom();
         self.openPath(owned, false);
+        if (line_1based > 0) {
+            if (self.d.path) |dp| {
+                if (samePath(self.io, dp, path)) {
+                    self.d.ed.setCursor(.{ .line = line_1based - 1, .col = 0 }, false);
+                    self.d.follow = true;
+                    self.triggerFlash(self.d.ed.cursor.line);
+                }
+            }
+        }
     }
 
     // ───────────── Help page ─────────────
@@ -3012,7 +3025,14 @@ pub const App = struct {
     /// Is the setting in init.lua? Then do nothing, just explain.
     fn settingPinned(self: *App, item: iro.settings.Item) bool {
         const pinned = if (item.cmd) |c| self.cfg.keyPinned(c) else self.cfg.isPinned(item.lua);
-        if (pinned) self.say(false, "„{s}“ legt deine init.lua fest, dort ändern oder die Zeile löschen", "\"{s}\" is set in your init.lua, change it there or delete the line", .{item.label.in(self.lang)});
+        if (pinned) {
+            const pl = if (item.cmd) |c| self.cfg.keyPinLine(c) else self.cfg.pinLine(item.lua);
+            if (pl > 0) {
+                self.say(false, "„{s}“ legt deine init.lua fest (Zeile {d}) — O springt direkt hin", "\"{s}\" is set in your init.lua (line {d}) — press O to jump there", .{ item.label.in(self.lang), pl });
+            } else {
+                self.say(false, "„{s}“ legt deine init.lua fest — O öffnet sie", "\"{s}\" is set in your init.lua — press O to open it", .{item.label.in(self.lang)});
+            }
+        }
         return pinned;
     }
 
@@ -3185,6 +3205,12 @@ pub const App = struct {
             Key.right => self.changeSetting(self.set_sel, 1),
             Key.left => self.changeSetting(self.set_sel, -1),
             Key.delete, Key.backspace => self.resetSetting(self.set_sel),
+            'o', 'O' => if (!key.mods.ctrl and !key.mods.alt and !key.mods.super) {
+                const item = S.items[self.set_sel];
+                const pl = if (item.cmd) |c| self.cfg.keyPinLine(c) else if (item.lua.len > 0) self.cfg.pinLine(item.lua) else 0;
+                self.closeSettings();
+                self.openConfigAtLine(pl);
+            },
             else => {
                 if (self.cfg.matchKey(key, false)) |cmd| switch (cmd) {
                     .quit, .save, .settings, .menu => {
