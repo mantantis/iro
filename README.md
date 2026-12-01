@@ -70,8 +70,8 @@ Alt+G switches at any time, and the keys never change between gears.
   wallpaper tool recolors the terminal, iro recolors with it. Live.
 - **16 built-in themes** if you prefer a fixed look, including two retro ones
   (green phosphor and amber CRT).
-- Cursor line, git gutter, indent guides, bracket pairs, a **Braille minimap**,
-  smooth little animations and Nerd Font icons.
+- Cursor line, git gutter, indent guides, bracket pairs, live hex color previews,
+  a **Braille minimap**, smooth little animations and Nerd Font icons.
 - **kitty native.** Logo on the start screen, every key combo. Other terminals get
   the plain cut.
 - **Idle means idle.** No redraws, no busy loops, just a wallpaper sync every

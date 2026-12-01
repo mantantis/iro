@@ -767,6 +767,7 @@ pub const setting_aliases = [_]Alias{
     .{ .en = "git_gutter", .de = "git_spalte" },
     .{ .en = "trailing_spaces", .de = "leerzeichen_am_ende" },
     .{ .en = "brackets", .de = "klammern" },
+    .{ .en = "color_preview", .de = "farbvorschau" },
     .{ .en = "esc_menu", .de = "esc_menue" },
     .{ .en = "history", .de = "versionen" },
     .{ .en = "config_guard", .de = "fallschirm" },
@@ -823,6 +824,7 @@ pub const bool_settings = [_]BoolSetting{
     .{ .lua = "git_gutter", .field = "git_gutter" },
     .{ .lua = "trailing_spaces", .field = "show_trailing" },
     .{ .lua = "brackets", .field = "brackets" },
+    .{ .lua = "color_preview", .field = "color_preview" },
     .{ .lua = "esc_menu", .field = "esc_menu" },
     .{ .lua = "history", .field = "history" },
     .{ .lua = "config_guard", .field = "config_guard" },
@@ -887,6 +889,8 @@ pub const Config = struct {
     show_trailing: bool = true,
     /// Highlight the bracket at the cursor and its counterpart.
     brackets: bool = true,
+    /// Highlight hex colors (#RRGGBB, rgb(RRGGBB)) directly in their own color.
+    color_preview: bool = true,
     /// Esc in the text opens the main menu when there is nothing else to
     /// cancel.
     esc_menu: bool = true,
@@ -1425,6 +1429,7 @@ pub const default_init_lua_de =
     \\-- git_gutter = true      -- neben den Zeilennummern: neu, geändert, weg (in Forge)
     \\-- trailing_spaces = true -- überflüssige Leerzeichen am Zeilenende zeigen
     \\-- brackets = true        -- Klammer am Cursor und ihr Gegenstück hervorheben
+    \\-- color_preview = true   -- Hex-Farben (#00E5FF, rgb(00e5ff)) im Text farbig hinterlegen
     \\-- esc_menu = true        -- Esc holt das Hauptmenü (wenn nichts anderes aufzuheben ist)
     \\
     \\-- Fertiger Farbsatz. "terminal" nimmt die Farben deines Terminals und folgt
@@ -1529,6 +1534,7 @@ pub const default_init_lua_en =
     \\-- git_gutter = true      -- next to the line numbers: new, changed, gone (in Forge)
     \\-- trailing_spaces = true -- show stray spaces at the end of lines
     \\-- brackets = true        -- highlight the bracket at the cursor and its partner
+    \\-- color_preview = true   -- highlight hex colors (#00E5FF, rgb(00e5ff)) in their own color
     \\-- esc_menu = true        -- Esc opens the main menu (when there's nothing else to cancel)
     \\
     \\-- Ready-made color scheme. "terminal" uses your terminal's colors and so

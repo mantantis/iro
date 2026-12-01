@@ -69,6 +69,10 @@ const fixed = [_]Item{
         .de = "Die Klammer am Cursor und ihr Gegenstück hervorheben.",
         .en = "Highlight the bracket at the cursor and its partner.",
     } },
+    .{ .kind = .toggle, .lua = "color_preview", .label = .{ .de = "Farbvorschau im Text", .en = "Color preview in text" }, .say = .{
+        .de = "Hinterlegt Hex-Farben wie #00E5FF oder rgb(00e5ff) direkt mit ihrer echten Farbe.",
+        .en = "Highlights hex colors like #00E5FF or rgb(00e5ff) directly in their own color.",
+    } },
     .{ .kind = .toggle, .lua = "animations", .label = .{ .de = "Animationen", .en = "Animations" }, .say = .{
         .de = "Baum-Gleiten, Zeilen-Puls und der Effekt bei „Über iro“. Kosten im Leerlauf nichts.",
         .en = "Tree slide, line pulse and the effect in \"About iro\". They cost nothing while idle.",

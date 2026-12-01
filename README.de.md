@@ -73,8 +73,8 @@ bleiben in beiden Gängen gleich.
   Wallpaper-Werkzeug das Terminal um, färbt sich iro mit. Live.
 - **16 fertige Farbsätze** für alle, die es fest mögen, darunter zwei Retro-Sätze
   (grüner Phosphor- und Bernstein-Röhrenmonitor).
-- Cursorzeile, Git-Spalte, Einrückhilfen, Klammer-Paare, eine **Braille-Minimap**,
-  kleine weiche Animationen und Nerd-Font-Symbole.
+- Cursorzeile, Git-Spalte, Einrückhilfen, Klammer-Paare, Live-Farbvorschau für
+  Hex-Codes, eine **Braille-Minimap**, kleine weiche Animationen und Nerd-Font-Symbole.
 - **kitty-nativ.** Logo auf der Startseite, jede Tastenkombination. Andere Terminals
   bekommen die schlichte Fassung.
 - **Leerlauf heißt Leerlauf.** Kein Neuzeichnen, keine Dauerschleife, nur alle zehn

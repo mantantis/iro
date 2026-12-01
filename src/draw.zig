@@ -415,6 +415,11 @@ pub fn draw(self: *App) void {
                     }
                 } else |_| {}
             }
+            var color_spans: std.ArrayList(text.ColorSpan) = .empty;
+            if (self.cfg.color_preview and l.len >= 7) {
+                text.findColorSpans(arena, l, &color_spans) catch {};
+            }
+            var color_idx: usize = 0;
 
             const cur_dcol: ?usize = if (is_cur) text.displayCol(l, ed.cursor.col, ed.tab_width) else null;
             const segs: usize = if (wrapping) text.wrapRowCount(l, ed.tab_width, self.text_w, cur_dcol) else 1;
@@ -542,6 +547,19 @@ pub fn draw(self: *App) void {
                             style.fg = ks.fg;
                             style.italic = ks.italic;
                             style.bold = ks.bold;
+                        }
+                        while (color_idx < color_spans.items.len and color_spans.items[color_idx].end <= c.start) {
+                            color_idx += 1;
+                        }
+                        if (color_idx < color_spans.items.len and
+                            c.start >= color_spans.items[color_idx].start and
+                            c.end() <= color_spans.items[color_idx].end and
+                            !selected and hidden != .joined)
+                        {
+                            const rgb = color_spans.items[color_idx].rgb;
+                            style.bg = .{ .rgb = rgb };
+                            style.fg = .{ .rgb = text.contrastTextRgb(rgb) };
+                            style.italic = false;
                         }
                         if (pair) |p| {
                             const here: Pos = .{ .line = line, .col = c.start };
@@ -727,6 +745,11 @@ fn drawInactivePane(self: *App, pane: vaxis.Window, arena: Allocator) void {
                 line_kinds = k;
             } else |_| {}
         }
+        var color_spans: std.ArrayList(text.ColorSpan) = .empty;
+        if (self.cfg.color_preview and l.len >= 7) {
+            text.findColorSpans(arena, l, &color_spans) catch {};
+        }
+        var color_idx: usize = 0;
         const segs: usize = if (wrapping) text.wrapRowCount(l, ed.tab_width, tw_w, null) else 1;
         var rows = text.wrapRows(l, ed.tab_width, tw_w);
         var it = text.iterate(l, ed.tab_width);
@@ -767,6 +790,20 @@ fn drawInactivePane(self: *App, pane: vaxis.Window, arena: Allocator) void {
                     style.fg = ks.fg;
                     style.italic = ks.italic;
                     style.bold = ks.bold;
+                }
+                while (color_idx < color_spans.items.len and color_spans.items[color_idx].end <= c.start) {
+                    color_idx += 1;
+                }
+                if (color_idx < color_spans.items.len and
+                    c.start >= color_spans.items[color_idx].start and
+                    c.end() <= color_spans.items[color_idx].end and
+                    hidden != .joined)
+                {
+                    const rgb = color_spans.items[color_idx].rgb;
+                    style.bg = .{ .rgb = rgb };
+                    style.fg = .{ .rgb = text.contrastTextRgb(rgb) };
+                    style.italic = false;
+                    style.dim = false;
                 }
                 pane.writeCell(@intCast(gw + c.dcol - seg_left), y, .{
                     .char = .{ .grapheme = bytes, .width = @intCast(c.width) },

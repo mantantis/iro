@@ -719,9 +719,9 @@ t new-session -d -x 100 -y 16 "env XDG_STATE_HOME='$XDG_STATE_HOME' XDG_CONFIG_H
 sleep 2.2
 keys Escape; keys e; sleep 0.3
 for i in 1 2 3 4 5 6; do t send-keys -l $'\e[<65;50;8M'; sleep 0.1; done; sleep 0.3
-ok "Mouse wheel scrolls the settings page" '! screen | grep -q "Farbsatz" && screen | grep -q "▌ *Punkt-Dateien im Baum"'
+ok "Mouse wheel scrolls the settings page" '! screen | grep -q "Farbsatz" && screen | grep -q "▌ *Dateibaum beim Start"'
 for i in 1 2 3 4 5 6; do t send-keys -l $'\e[<64;50;8M'; sleep 0.1; done; sleep 0.3
-ok "And back up again"                  'screen | grep -q "Farbsatz" && ! screen | grep -q "Punkt-Dateien im Baum"'
+ok "And back up again"                  'screen | grep -q "Farbsatz" && ! screen | grep -q "Dateibaum beim Start"'
 keys Escape; sleep 0.2; keys C-q; sleep 0.3
 rm -f "$G"
 
@@ -857,6 +857,19 @@ for _ in 1 2 3 4 5 6 7 8 9; do keys Right; done
 keys C-Right; sleep 1.5
 ok "80-column status bar keeps cursor position" 'screen | tail -1 | grep -q "Spalte 200010"'
 keys C-q; sleep 0.3
+
+echo "Live hex color preview"
+printf 'accent = "#00E5FF"\nglow = rgba(33ccffee)\n' > "$E/colors.lua"
+EXTRA_ENV="COLORTERM=truecolor"
+start "$E/colors.lua"
+ok "Hex and Hyprland colors get truecolor background" 't capture-pane -e -p | grep -Eq "48[;:](2[;:])+0[;:]229[;:]255" && t capture-pane -e -p | grep -Eq "48[;:](2[;:])+51[;:]204[;:]255"'
+keys C-q; sleep 0.3
+mkdir -p "$XDG_CONFIG_HOME/iro"; printf 'color_preview = false\n' > "$XDG_CONFIG_HOME/iro/init.lua"
+start "$E/colors.lua"
+ok "color_preview = false turns swatches off" '! t capture-pane -e -p | grep -Eq "48[;:](2[;:])+0[;:]229[;:]255"'
+keys C-q; sleep 0.3
+rm -f "$XDG_CONFIG_HOME/iro/init.lua"
+unset EXTRA_ENV
 
 echo
 if [ "$fails" -eq 0 ]; then echo "All checks passed."; else echo "$fails check(s) failed."; exit 1; fi

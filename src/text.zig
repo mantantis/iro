@@ -409,6 +409,85 @@ pub fn indentLen(line: []const u8) usize {
     return i;
 }
 
+pub const ColorSpan = struct {
+    start: usize,
+    end: usize,
+    rgb: [3]u8,
+};
+
+fn isColorWordByte(b: u8) bool {
+    return std.ascii.isAlphanumeric(b) or b == '_';
+}
+
+fn parseHexPair(s: []const u8) ?u8 {
+    return std.fmt.parseInt(u8, s[0..2], 16) catch null;
+}
+
+/// Readable foreground (dark or light) against a solid `rgb` background.
+pub fn contrastTextRgb(rgb: [3]u8) [3]u8 {
+    const luma: u32 = @as(u32, rgb[0]) * 299 + @as(u32, rgb[1]) * 587 + @as(u32, rgb[2]) * 114;
+    return if (luma >= 140_000) .{ 0x10, 0x12, 0x16 } else .{ 0xf4, 0xf6, 0xf8 };
+}
+
+/// Finds unambiguous hex color literals in `line`: `#RRGGBB`, `#RRGGBBAA`,
+/// and Hyprland-style `rgb(RRGGBB)` / `rgba(RRGGBBAA)`. Allocates nothing when
+/// a line contains no colors.
+pub fn findColorSpans(arena: std.mem.Allocator, line: []const u8, out: *std.ArrayList(ColorSpan)) std.mem.Allocator.Error!void {
+    var i: usize = 0;
+    while (i < line.len) {
+        const b = line[i];
+        if (b == '#' and (i == 0 or (!isColorWordByte(line[i - 1]) and line[i - 1] != '#'))) {
+            var n: usize = 0;
+            while (i + 1 + n < line.len and n < 9 and std.ascii.isHex(line[i + 1 + n])) : (n += 1) {}
+            const after = i + 1 + n;
+            if ((n == 6 or n == 8) and (after == line.len or !isColorWordByte(line[after]))) {
+                const hex_s = line[i + 1 .. i + 7];
+                if (parseHexPair(hex_s[0..2])) |r| {
+                    if (parseHexPair(hex_s[2..4])) |g| {
+                        if (parseHexPair(hex_s[4..6])) |bl| {
+                            try out.append(arena, .{ .start = i, .end = after, .rgb = .{ r, g, bl } });
+                            i = after;
+                            continue;
+                        }
+                    }
+                }
+            }
+        } else if ((b == 'r' or b == 'R') and (i == 0 or !isColorWordByte(line[i - 1]))) {
+            // Hyprland hex forms: `rgb(1e1e2e)` and `rgba(33ccffee)`.
+            const is_rgba = i + 13 < line.len and std.ascii.eqlIgnoreCase(line[i .. i + 5], "rgba(") and line[i + 13] == ')';
+            const is_rgb = !is_rgba and i + 10 < line.len and std.ascii.eqlIgnoreCase(line[i .. i + 4], "rgb(") and line[i + 10] == ')';
+            if (is_rgba or is_rgb) {
+                const digits_start = i + @as(usize, if (is_rgba) 5 else 4);
+                const digits_len: usize = if (is_rgba) 8 else 6;
+                const digits = line[digits_start .. digits_start + digits_len];
+                var all_hex = true;
+                for (digits) |ch| {
+                    if (!std.ascii.isHex(ch)) {
+                        all_hex = false;
+                        break;
+                    }
+                }
+                if (all_hex) {
+                    if (parseHexPair(digits[0..2])) |r| {
+                        if (parseHexPair(digits[2..4])) |g| {
+                            if (parseHexPair(digits[4..6])) |bl| {
+                                try out.append(arena, .{
+                                    .start = digits_start,
+                                    .end = digits_start + digits_len,
+                                    .rgb = .{ r, g, bl },
+                                });
+                                i = digits_start + digits_len + 1;
+                                continue;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        i += 1;
+    }
+}
+
 // ───────────────────────────── Tests ─────────────────────────────
 
 const testing = std.testing;
@@ -639,4 +718,28 @@ test "soft wrap of narrow text matches cutting by screen columns" {
         try std.testing.expectEqual(rows_old + @intFromBool(eol_extra), wrapRowCount(line, 4, w, len));
         for (0..len + 1) |d| try std.testing.expectEqual(d / w, wrapRowOf(line, 4, w, d));
     }
+}
+
+test "hex color spans detect CSS and Hyprland colors without false positives" {
+    var arena_state = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+
+    var spans: std.ArrayList(ColorSpan) = .empty;
+    try findColorSpans(arena, "accent = \"#00E5FF\", glow = rgba(33ccffee), bg = rgb(1e1e2e), alpha = #ff0087cc", &spans);
+    try testing.expectEqual(@as(usize, 4), spans.items.len);
+    try testing.expectEqual(ColorSpan{ .start = 10, .end = 17, .rgb = .{ 0x00, 0xe5, 0xff } }, spans.items[0]);
+    try testing.expectEqual(ColorSpan{ .start = 32, .end = 40, .rgb = .{ 0x33, 0xcc, 0xff } }, spans.items[1]);
+    try testing.expectEqual(ColorSpan{ .start = 52, .end = 58, .rgb = .{ 0x1e, 0x1e, 0x2e } }, spans.items[2]);
+    try testing.expectEqual(ColorSpan{ .start = 69, .end = 78, .rgb = .{ 0xff, 0x00, 0x87 } }, spans.items[3]);
+
+    // Reject 3/5/7/9-digit hashes, glued identifiers, double hashes, non-hex.
+    spans.clearRetainingCapacity();
+    try findColorSpans(arena, "#fff #12345 #1234567 #123456789 foo#00E5FF ##00E5FF #00E5FFx rgb(12345) rgba(112233)", &spans);
+    try testing.expectEqual(@as(usize, 0), spans.items.len);
+
+    // Bright backgrounds get dark text; dark backgrounds get light text.
+    try testing.expectEqual([3]u8{ 0x10, 0x12, 0x16 }, contrastTextRgb(.{ 0x00, 0xe5, 0xff }));
+    try testing.expectEqual([3]u8{ 0xf4, 0xf6, 0xf8 }, contrastTextRgb(.{ 0x1e, 0x1e, 0x2e }));
+    try testing.expectEqual([3]u8{ 0xf4, 0xf6, 0xf8 }, contrastTextRgb(.{ 0xff, 0x00, 0x87 }));
 }
