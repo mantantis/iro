@@ -27,6 +27,7 @@ pub const search = @import("search.zig");
 pub const history = @import("history.zig");
 pub const guard = @import("guard.zig");
 pub const signals = @import("signals.zig");
+pub const health = @import("health.zig");
 
 pub const Buffer = buffer.Buffer;
 pub const Pos = buffer.Pos;
@@ -57,4 +58,5 @@ test {
     _ = search;
     _ = history;
     _ = guard;
+    _ = health;
 }

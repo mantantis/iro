@@ -642,6 +642,8 @@ pub fn draw(self: *App) void {
         drawPalette(self, full, arena);
     } else if (self.settings_open) {
         drawSettings(self, full, arena);
+    } else if (self.health_open) {
+        drawHealth(self, full, arena);
     } else if (self.menu_open) {
         drawMenu(self, full, arena);
     } else if (self.about != null) {
@@ -1278,6 +1280,74 @@ fn settingPinLine(self: *const App, item: iro.settings.Item) u32 {
     return if (item.lua.len > 0) self.cfg.pinLine(item.lua) else 0;
 }
 
+fn drawHealth(self: *App, win: vaxis.Window, arena: Allocator) void {
+    const rows = iro.health.collect(arena, self.io, self.env, self.lang, self.logo_img != null) catch return;
+    const accent = self.accentColor();
+    const ok_col = main.toVaxisColor(self.cfg.theme.git_neu);
+    const err_col = main.toVaxisColor(self.cfg.theme.fehler);
+    const bg: vaxis.Color = cardBg(self) orelse .default;
+
+    var max_name: u16 = 14;
+    var max_detail: u16 = 16;
+    for (rows) |r| {
+        if (r.heading) continue;
+        max_name = @max(max_name, win.gwidth(r.name));
+        max_detail = @max(max_detail, win.gwidth(r.detail));
+    }
+    const want_w: u16 = max_name + max_detail + 12;
+    const w: u16 = @min(@max(@as(u16, 48), want_w), win.width -| 2);
+    const want_h: u16 = @intCast(rows.len + 2);
+    const h: u16 = @min(want_h, if (win.height >= 10) win.height - 2 else win.height);
+    const foot = [_]vaxis.Segment{
+        .{ .text = "iro --health", .style = .{ .fg = accent } },
+        .{ .text = ui(self, " · Esc schließen", " · Esc to close"), .style = .{ .dim = true } },
+    };
+    const card = drawCard(self, win, w, h, ui(self, "Systemcheck", "Health check"), &foot);
+    const inner = card.inner;
+    if (inner.height < 2 or inner.width < 20) return;
+
+    const max_top = rows.len -| inner.height;
+    self.health_top = @min(self.health_top, max_top);
+
+    var r: u16 = 0;
+    while (r < inner.height) : (r += 1) {
+        const idx = self.health_top + r;
+        if (idx >= rows.len) break;
+        const item = rows[idx];
+        const line = inner.child(.{ .y_off = r, .height = 1 });
+        if (item.heading) {
+            const end = line.printSegment(.{ .text = item.name, .style = .{ .fg = accent, .bg = bg, .bold = true } }, .{ .col_offset = 2, .wrap = .none }).col;
+            var c: u16 = end + 1;
+            while (c + 2 < line.width) : (c += 1) {
+                line.writeCell(c, 0, .{ .char = .{ .grapheme = "─", .width = 1 }, .style = .{ .fg = accent, .bg = bg, .dim = true } });
+            }
+            continue;
+        }
+        const mark: []const u8 = switch (item.status) {
+            .ok => "✓",
+            .missing => "–",
+            .err => "✗",
+        };
+        const mark_style: vaxis.Style = switch (item.status) {
+            .ok => .{ .fg = ok_col, .bg = bg, .bold = true },
+            .missing => .{ .bg = bg, .dim = true },
+            .err => .{ .fg = err_col, .bg = bg, .bold = true },
+        };
+        line.writeCell(2, 0, .{ .char = .{ .grapheme = mark, .width = 1 }, .style = mark_style });
+        _ = line.printSegment(.{ .text = item.name, .style = .{ .bg = bg, .bold = item.status == .err, .dim = item.status == .missing } }, .{ .col_offset = 4, .wrap = .none });
+        const detail_col: u16 = @min(max_name + 6, line.width -| 4);
+        if (detail_col < line.width) {
+            _ = line.printSegment(.{
+                .text = item.detail,
+                .style = if (item.status == .err) .{ .fg = err_col, .bg = bg } else .{ .bg = bg, .dim = true },
+            }, .{ .col_offset = detail_col, .wrap = .none });
+        }
+    }
+    const faint: vaxis.Style = .{ .fg = accent, .bg = bg, .dim = true };
+    if (self.health_top > 0) inner.writeCell(inner.width - 1, 0, .{ .char = .{ .grapheme = "▲", .width = 1 }, .style = faint });
+    if (self.health_top + inner.height < rows.len) inner.writeCell(inner.width - 1, inner.height - 1, .{ .char = .{ .grapheme = "▼", .width = 1 }, .style = faint });
+}
+
 /// About: line by line, character by character, as if just decrypted.
 fn drawAbout(self: *App, win: vaxis.Window, arena: Allocator) void {
     const rev = &(self.about orelse return);
@@ -1502,6 +1572,10 @@ fn currentHints(self: *App, arena: Allocator) []const Hint {
     const many = self.docs.items.len > 1;
     if (self.about != null) return &.{
         .{ .key = "Taste", .key_en = "Key", .label = .{ .de = "Schließen", .en = "Close" } },
+    };
+    if (self.health_open) return &.{
+        .{ .key = "↑↓", .label = .{ .de = "Scrollen", .en = "Scroll" } },
+        .{ .key = "Esc", .label = .{ .de = "Schließen", .en = "Close" } },
     };
     if (self.settings_open and self.set_capture) return &.{
         .{ .key = "Taste", .key_en = "Key", .label = .{ .de = "Neu belegen", .en = "Rebind" } },

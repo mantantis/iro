@@ -878,5 +878,17 @@ keys C-q; sleep 0.3
 rm -f "$XDG_CONFIG_HOME/iro/init.lua"
 unset EXTRA_ENV
 
+echo "Health check (--health and command palette)"
+ok "--health lists environment and Config Guard" '"$IRO" --health | grep -q "Systemcheck" && "$IRO" --health | grep -q "JSON / JSONC"'
+ok "--health respects English locale"            'LANG=en_US.UTF-8 "$IRO" --health | grep -q "Health check"'
+start "$E/colors.lua"
+keys C-p; sleep 0.2; lit 'Systemcheck'; sleep 0.2; keys Enter; sleep 0.3
+ok "Health check card opens from palette"        'screen | grep -q "Systemcheck" && screen | grep -q "Optionale Werkzeuge"'
+keys NPage; sleep 0.2
+ok "Health check card scrolls on small screens"  'screen | grep -q "JSON / JSONC"'
+keys Escape; sleep 0.2
+ok "Escape closes the health check card"         '! screen | grep -q "Optionale Werkzeuge"'
+keys C-q; sleep 0.3
+
 echo
 if [ "$fails" -eq 0 ]; then echo "All checks passed."; else echo "$fails check(s) failed."; exit 1; fi

@@ -386,6 +386,9 @@ pub const App = struct {
     set_sel: usize = 0,
     set_top: usize = 0,
     set_capture: bool = false,
+    /// Health check card (command palette → Health check).
+    health_open: bool = false,
+    health_top: usize = 0,
     /// Where card and list were last drawn, for the mouse.
     set_box: struct { x0: u16 = 0, x1: u16 = 0, y0: u16 = 0, y1: u16 = 0, list_y: u16 = 0, list_h: u16 = 0 } = .{},
     /// What was chosen on the settings page (= content of gewaehlt.lua).
@@ -2158,7 +2161,7 @@ pub const App = struct {
         self.paste_buf.items.len = text.unifyLineBreaks(self.paste_buf.items).len;
         const txt = self.paste_buf.items;
         if (txt.len == 0) return;
-        if (self.about != null or self.settings_open or self.menu_open) return;
+        if (self.about != null or self.settings_open or self.menu_open or self.health_open) return;
         // In an input line, take only the first line.
         const first = std.mem.sliceTo(txt, '\n');
         if (self.palette) |*p| {
@@ -2949,6 +2952,7 @@ pub const App = struct {
             .settings => self.openSettings(),
             .open_config => self.openConfigFile(),
             .reload_config => self.loadConfig(true),
+            .health => self.openHealth(),
             .help => self.openHelp(),
             .menu => self.openMenu(),
             .about => self.openAbout(),
@@ -2960,7 +2964,7 @@ pub const App = struct {
 
     /// Is a card (palette, menu, About) currently covering the text?
     pub fn overlayOpen(self: *const App) bool {
-        return self.palette != null or self.menu_open or self.about != null or self.settings_open;
+        return self.palette != null or self.menu_open or self.about != null or self.settings_open or self.health_open;
     }
 
     fn openMenu(self: *App) void {
@@ -3247,6 +3251,40 @@ pub const App = struct {
     fn aboutPoke(self: *App) void {
         const a = &(self.about orelse return);
         if (a.done()) self.closeAbout() else a.finish();
+    }
+
+    fn openHealth(self: *App) void {
+        self.closeComp();
+        self.closeMenu();
+        self.closeSettings();
+        self.focus = .text;
+        self.health_open = true;
+        self.health_top = 0;
+    }
+
+    fn closeHealth(self: *App) void {
+        self.health_open = false;
+    }
+
+    fn healthKey(self: *App, key: Key) void {
+        const cp = key.codepoint;
+        switch (cp) {
+            Key.escape, Key.enter, Key.space, 'q', 'Q' => self.closeHealth(),
+            Key.up => self.health_top -|= 1,
+            Key.down => self.health_top +|= 1,
+            Key.page_up => self.health_top -|= 6,
+            Key.page_down => self.health_top +|= 6,
+            Key.home => self.health_top = 0,
+            else => {
+                if (self.cfg.matchKey(key, false)) |cmd| switch (cmd) {
+                    .quit, .health, .menu => {
+                        self.closeHealth();
+                        if (cmd != .health) self.runCommand(cmd);
+                    },
+                    else => {},
+                };
+            },
+        }
     }
 
     // ───────────── Input line ─────────────
@@ -3753,6 +3791,7 @@ pub const App = struct {
         }
 
         if (self.about != null) return self.aboutPoke();
+        if (self.health_open) return self.healthKey(key);
         if (self.settings_open) return self.settingsKey(key);
         if (self.menu_open) return self.menuKey(key);
         if (self.palette != null) return self.paletteKey(key);
@@ -3891,6 +3930,14 @@ pub const App = struct {
         // About: a click acts like a key.
         if (self.about != null) {
             if (m.type == .press and (m.button == .left or m.button == .right)) self.aboutPoke();
+            return;
+        }
+        if (self.health_open) {
+            switch (m.button) {
+                .wheel_up => self.health_top -|= 3,
+                .wheel_down => self.health_top +|= 3,
+                else => if (m.type == .press and (m.button == .left or m.button == .right)) self.closeHealth(),
+            }
             return;
         }
 
@@ -4247,6 +4294,7 @@ const usage_de =
     \\
     \\  --blade    in Blade starten (sonst: Datei → Blade, Ordner → Forge)
     \\  --forge    in Forge starten
+    \\  --health   Systemcheck: Config, Terminal und optionale Werkzeuge prüfen
     \\  --version  Version anzeigen
     \\  --help     diese Hilfe
     \\
@@ -4294,6 +4342,7 @@ const usage_en =
     \\
     \\  --blade    start in Blade (otherwise: file → Blade, folder → Forge)
     \\  --forge    start in Forge
+    \\  --health   health check: inspect config, terminal and optional helpers
     \\  --version  show the version
     \\  --help     this help
     \\
@@ -4368,6 +4417,11 @@ pub fn main(init: std.process.Init) !void {
             return;
         } else if (std.mem.eql(u8, a, "--search-probe")) {
             return searchProbe(gpa, io, args);
+        } else if (std.mem.eql(u8, a, "--health")) {
+            const rows = try iro.health.collect(init.arena.allocator(), io, env, sys_lang, null);
+            const txt = try iro.health.formatText(init.arena.allocator(), rows, version, sys_lang);
+            try Io.File.stdout().writeStreamingAll(io, txt);
+            return;
         } else if (std.mem.eql(u8, a, "--blade")) {
             cli_gear = .blade;
         } else if (std.mem.eql(u8, a, "--forge")) {
