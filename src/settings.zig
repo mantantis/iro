@@ -226,14 +226,23 @@ pub const theme_names = blk: {
     break :blk out;
 };
 
-/// Next theme in direction `dir`.
-pub fn cycleTheme(current: []const u8, dir: isize) []const u8 {
+/// Next theme in direction `dir`, across built-in presets and `custom` themes.
+pub fn cycleThemeWithCustom(current: []const u8, custom: []const config.CustomTheme, dir: isize) []const u8 {
+    const total = theme_names.len + custom.len;
     var idx: usize = 0;
     for (theme_names, 0..) |n, i| {
         if (std.ascii.eqlIgnoreCase(n, current)) idx = i;
     }
-    const n: isize = theme_names.len;
-    return theme_names[@intCast(@mod(@as(isize, @intCast(idx)) + dir, n))];
+    for (custom, 0..) |ct, i| {
+        if (std.ascii.eqlIgnoreCase(ct.name, current)) idx = theme_names.len + i;
+    }
+    const next: usize = @intCast(@mod(@as(isize, @intCast(idx)) + dir, @as(isize, @intCast(total))));
+    return if (next < theme_names.len) theme_names[next] else custom[next - theme_names.len].name;
+}
+
+/// Next built-in theme in direction `dir`.
+pub fn cycleTheme(current: []const u8, dir: isize) []const u8 {
+    return cycleThemeWithCustom(current, &.{}, dir);
 }
 
 /// Indentation: automatic (nothing set), spaces, tabs.

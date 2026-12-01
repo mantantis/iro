@@ -7,6 +7,7 @@ All notable changes to iro are documented here. The format follows
 ## [Unreleased]
 
 ### Added
+- Custom color schemes can now be defined via `themes = { my_theme = { base = "mohawk", accent = "#00FFAA", … } }` in `init.lua` and cycled directly on the settings page.
 - Health check (`iro --health` and "Health check" in the command palette): reports `init.lua` status, terminal mode, optional helpers (`git`, `wl-paste`, `gio`, `zoxide`) and Config Guard validators.
 - Settings locked by `init.lua` now show the line number where they are set (`init.lua:8`), and pressing `O` on the settings page opens `init.lua` right at that line.
 - Hex color literals (`#RRGGBB`, `#RRGGBBAA`, `rgb(RRGGBB)`, `rgba(RRGGBBAA)`) are highlighted directly in their own color with automatic contrast (`color_preview = false` disables it).

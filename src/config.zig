@@ -776,12 +776,14 @@ pub const setting_aliases = [_]Alias{
     .{ .en = "config_guard", .de = "parachute" },
     .{ .en = "auto_gear", .de = "automatik" },
     .{ .en = "theme", .de = "thema" },
+    .{ .en = "themes", .de = "themen" },
     .{ .en = "colors", .de = "farben" },
     .{ .en = "keys", .de = "tasten" },
     .{ .en = "language", .de = "sprache" },
 };
 
 pub const color_aliases = [_]Alias{
+    .{ .en = "base", .de = "basis" },
     .{ .en = "accent", .de = "akzent" },
     .{ .en = "key", .de = "tasten" },
     .{ .en = "warning", .de = "warnung" },
@@ -852,6 +854,12 @@ pub const pin_names = blk: {
 /// coding.
 pub const Gear = enum { blade, forge };
 
+/// User-defined theme from `themes = { name = { … } }` in `init.lua`.
+pub const CustomTheme = struct {
+    name: []u8,
+    theme: Theme,
+};
+
 pub const Config = struct {
     /// Language from the config. `null` means "auto": follow the system.
     language: ?Lang = null,
@@ -904,6 +912,10 @@ pub const Config = struct {
     theme: Theme = .{},
     /// Name of the selected theme (`theme`).
     theme_name: []const u8 = "terminal",
+    theme_name_owned: ?[]u8 = null,
+    deferred_theme: ?[]u8 = null,
+    /// Custom themes defined via `themes = { … }` in `init.lua`, sorted by name.
+    custom_themes: std.ArrayList(CustomTheme) = .empty,
     slots: [cmd_count]BindingSlot = defaultSlots(),
     /// What init.lua sets itself (see `isPinned`, `keyPinned`).
     pinned: [pin_names.len]bool = @splat(false),
@@ -922,9 +934,27 @@ pub const Config = struct {
         for (&self.slots) |*slot| {
             if (slot.bind) |b| b.deinit(gpa);
         }
+        for (self.custom_themes.items) |ct| gpa.free(ct.name);
+        self.custom_themes.deinit(gpa);
+        if (self.theme_name_owned) |n| gpa.free(n);
+        if (self.deferred_theme) |n| gpa.free(n);
         if (self.err_msg) |m| gpa.free(m);
         if (self.err_msg_en) |m| gpa.free(m);
         self.* = .{};
+    }
+
+    fn setThemeName(self: *Config, gpa: Allocator, name: []const u8, is_static: bool) Allocator.Error!void {
+        if (self.theme_name_owned) |old| {
+            gpa.free(old);
+            self.theme_name_owned = null;
+        }
+        if (is_static) {
+            self.theme_name = name;
+        } else {
+            const dup = try gpa.dupe(u8, name);
+            self.theme_name_owned = dup;
+            self.theme_name = dup;
+        }
     }
 
     fn slotIndex(cmd: Cmd) usize {
@@ -1048,6 +1078,10 @@ pub const Config = struct {
             cfg.fatal_lua = false;
         }
         if (raw) |r| try cfg.applyLayer(gpa, r, "@init.lua", true);
+        if (cfg.deferred_theme) |dt| {
+            gpa.free(dt);
+            cfg.deferred_theme = null;
+        }
         return cfg;
     }
 
@@ -1121,8 +1155,26 @@ pub const Config = struct {
             }
         }
 
-        // First the theme, then individual colours on top.
-        cfg.readPreset(gpa, L);
+        // Custom themes from init.lua come first so both a deferred choice from
+        // gewaehlt.lua and `theme = "…"` in init.lua can select them, and
+        // `colors = { … }` still layers on top afterwards.
+        if (pins) {
+            try cfg.readCustomThemes(gpa, L);
+            if (cfg.deferred_theme) |dt| {
+                defer {
+                    gpa.free(dt);
+                    cfg.deferred_theme = null;
+                }
+                for (cfg.custom_themes.items) |ct| {
+                    if (std.ascii.eqlIgnoreCase(ct.name, dt)) {
+                        cfg.theme = ct.theme;
+                        try cfg.setThemeName(gpa, ct.name, false);
+                        break;
+                    }
+                }
+            }
+        }
+        try cfg.readPreset(gpa, L, pins);
         try cfg.readKeyTable(gpa, L);
         cfg.readColorTable(gpa, L);
     }
@@ -1292,7 +1344,62 @@ pub const Config = struct {
         } else self.setErr(gpa, bad, bad_en, .{});
     }
 
-    fn readPreset(self: *Config, gpa: Allocator, L: *lua_State) void {
+    fn readCustomThemes(self: *Config, gpa: Allocator, L: *lua_State) Allocator.Error!void {
+        const tp = rawGlobal(L, "themes");
+        defer luaPop(L, 1);
+        if (tp == LUA_TNIL) return;
+        if (tp != LUA_TTABLE) {
+            self.setErr(gpa, "'themes' (themen) muss eine Tabelle sein", "'themes' must be a table", .{});
+            return;
+        }
+        const tbl = lua_gettop(L);
+        lua_pushnil(L);
+        while (lua_next(L, tbl) != 0) {
+            defer luaPop(L, 1);
+            if (lua_type(L, -2) != LUA_TSTRING) {
+                self.setErr(gpa, "Name eines eigenen Themas in 'themes' muss Text sein", "Custom theme names in 'themes' must be text", .{});
+                continue;
+            }
+            var klen: usize = 0;
+            const kptr = lua_tolstring(L, -2, &klen) orelse continue;
+            const name = std.mem.trim(u8, kptr[0..klen], " \t");
+            if (!isValidCustomThemeName(name)) {
+                self.setErr(gpa, "Ungültiger Themenname '{s}'", "Invalid theme name '{s}'", .{name});
+                continue;
+            }
+            if (isBuiltinThemeName(name)) {
+                self.setErr(gpa, "Thema '{s}' gibt es schon ab Werk (wähle einen eigenen Namen)", "Theme '{s}' is already built in (pick your own name)", .{name});
+                continue;
+            }
+            if (lua_type(L, -1) != LUA_TTABLE) {
+                self.setErr(gpa, "Eigenes Thema '{s}' muss eine Tabelle sein", "Custom theme '{s}' must be a table", .{name});
+                continue;
+            }
+            if (self.custom_themes.items.len >= 64) continue;
+            var th: Theme = .{};
+            self.readThemeFields(gpa, L, &th, true);
+            var replaced = false;
+            for (self.custom_themes.items) |*existing| {
+                if (std.ascii.eqlIgnoreCase(existing.name, name)) {
+                    existing.theme = th;
+                    replaced = true;
+                    break;
+                }
+            }
+            if (!replaced) {
+                const owned = try gpa.dupe(u8, name);
+                errdefer gpa.free(owned);
+                try self.custom_themes.append(gpa, .{ .name = owned, .theme = th });
+            }
+        }
+        std.mem.sort(CustomTheme, self.custom_themes.items, {}, struct {
+            fn lessThan(_: void, a: CustomTheme, b: CustomTheme) bool {
+                return std.ascii.lessThanIgnoreCase(a.name, b.name);
+            }
+        }.lessThan);
+    }
+
+    fn readPreset(self: *Config, gpa: Allocator, L: *lua_State, strict: bool) Allocator.Error!void {
         const tp = rawGlobal(L, "theme");
         defer luaPop(L, 1);
         if (tp == LUA_TNIL) return;
@@ -1306,9 +1413,25 @@ pub const Config = struct {
         for (presets) |p| {
             if (std.ascii.eqlIgnoreCase(p.name, name)) {
                 self.theme = p.theme;
-                self.theme_name = p.name;
+                try self.setThemeName(gpa, p.name, true);
+                if (self.deferred_theme) |dt| {
+                    gpa.free(dt);
+                    self.deferred_theme = null;
+                }
                 return;
             }
+        }
+        for (self.custom_themes.items) |ct| {
+            if (std.ascii.eqlIgnoreCase(ct.name, name)) {
+                self.theme = ct.theme;
+                try self.setThemeName(gpa, ct.name, false);
+                return;
+            }
+        }
+        if (!strict) {
+            if (self.deferred_theme) |old| gpa.free(old);
+            self.deferred_theme = try gpa.dupe(u8, name);
+            return;
         }
         self.setErr(gpa, "Unbekanntes Thema '{s}' (es gibt: " ++ preset_list ++ ")", "Unknown theme '{s}' (available: " ++ preset_list ++ ")", .{name});
     }
@@ -1321,22 +1444,54 @@ pub const Config = struct {
             self.setErr(gpa, "'colors' (farben) muss eine Tabelle sein", "'colors' must be a table", .{});
             return;
         }
+        self.readThemeFields(gpa, L, &self.theme, false);
+    }
+
+    fn readThemeFields(self: *Config, gpa: Allocator, L: *lua_State, target: *Theme, allow_base: bool) void {
+        if (allow_base) {
+            const bt = rawField(L, "base");
+            defer luaPop(L, 1);
+            if (bt != LUA_TNIL) {
+                if (bt != LUA_TSTRING) {
+                    self.setErr(gpa, "'base' (basis) muss ein Themenname in Anführungszeichen sein", "'base' must be a theme name in quotes", .{});
+                } else {
+                    var blen: usize = 0;
+                    if (lua_tolstring(L, -1, &blen)) |bptr| {
+                        var bname = std.mem.trim(u8, bptr[0..blen], " \t");
+                        for (preset_aliases) |a| {
+                            if (std.ascii.eqlIgnoreCase(a.old, bname)) bname = a.new;
+                        }
+                        var found = false;
+                        for (presets) |p| {
+                            if (std.ascii.eqlIgnoreCase(p.name, bname)) {
+                                target.* = p.theme;
+                                found = true;
+                                break;
+                            }
+                        }
+                        if (!found) {
+                            self.setErr(gpa, "Unbekanntes Basis-Thema '{s}' (erlaubt: " ++ preset_list ++ ")", "Unknown base theme '{s}' (allowed: " ++ preset_list ++ ")", .{bname});
+                        }
+                    }
+                }
+            }
+        }
         const Field = struct { name: [:0]const u8, ptr: *ColorSpec };
         const fields = [_]Field{
-            .{ .name = "text", .ptr = &self.theme.text },
-            .{ .name = "accent", .ptr = &self.theme.akzent },
-            .{ .name = "key", .ptr = &self.theme.tasten },
-            .{ .name = "warning", .ptr = &self.theme.warnung },
-            .{ .name = "error", .ptr = &self.theme.fehler },
-            .{ .name = "comment", .ptr = &self.theme.kommentar },
-            .{ .name = "string", .ptr = &self.theme.zeichenkette },
-            .{ .name = "number", .ptr = &self.theme.zahl },
-            .{ .name = "keyword", .ptr = &self.theme.befehlswort },
-            .{ .name = "property", .ptr = &self.theme.schluessel },
-            .{ .name = "heading", .ptr = &self.theme.ueberschrift },
-            .{ .name = "git_new", .ptr = &self.theme.git_neu },
-            .{ .name = "git_changed", .ptr = &self.theme.git_geaendert },
-            .{ .name = "git_removed", .ptr = &self.theme.git_weg },
+            .{ .name = "text", .ptr = &target.text },
+            .{ .name = "accent", .ptr = &target.akzent },
+            .{ .name = "key", .ptr = &target.tasten },
+            .{ .name = "warning", .ptr = &target.warnung },
+            .{ .name = "error", .ptr = &target.fehler },
+            .{ .name = "comment", .ptr = &target.kommentar },
+            .{ .name = "string", .ptr = &target.zeichenkette },
+            .{ .name = "number", .ptr = &target.zahl },
+            .{ .name = "keyword", .ptr = &target.befehlswort },
+            .{ .name = "property", .ptr = &target.schluessel },
+            .{ .name = "heading", .ptr = &target.ueberschrift },
+            .{ .name = "git_new", .ptr = &target.git_neu },
+            .{ .name = "git_changed", .ptr = &target.git_geaendert },
+            .{ .name = "git_removed", .ptr = &target.git_weg },
         };
         for (fields) |f| {
             const ft = rawField(L, f.name.ptr);
@@ -1350,8 +1505,8 @@ pub const Config = struct {
         }
         const AutoField = struct { name: [:0]const u8, ptr: *AutoColor };
         for ([_]AutoField{
-            .{ .name = "cursorline", .ptr = &self.theme.cursorzeile },
-            .{ .name = "selection", .ptr = &self.theme.auswahl },
+            .{ .name = "cursorline", .ptr = &target.cursorzeile },
+            .{ .name = "selection", .ptr = &target.auswahl },
         }) |f| {
             const ft = rawField(L, f.name.ptr);
             defer luaPop(L, 1);
@@ -1377,6 +1532,24 @@ pub const Config = struct {
         }
     }
 };
+
+fn isValidCustomThemeName(name: []const u8) bool {
+    if (name.len == 0 or name.len > 40) return false;
+    for (name) |c| {
+        if (c < 0x20 or c == 0x7f or c == '"' or c == '\\') return false;
+    }
+    return true;
+}
+
+fn isBuiltinThemeName(name: []const u8) bool {
+    for (presets) |p| {
+        if (std.ascii.eqlIgnoreCase(p.name, name)) return true;
+    }
+    for (preset_aliases) |a| {
+        if (std.ascii.eqlIgnoreCase(a.old, name)) return true;
+    }
+    return false;
+}
 
 fn parseLuaColor(L: *lua_State, ft: c_int) ?ColorSpec {
     if (ft == LUA_TNUMBER and lua_isinteger(L, -1) != 0) {
@@ -1481,6 +1654,12 @@ pub const default_init_lua_de =
     \\-- "ayu", "synthwave" und die iro-eigenen Retro-Sätze "phosphor" (grün) und "amber" (bernstein).
     \\-- Am bequemsten durchprobieren: Esc → Einstellungen → Farbsatz, mit ←/→.
     \\-- theme = "terminal"
+    \\
+    \\-- Eigene Farbsätze: erscheinen auf der Einstellungsseite gleich mit beim Durchschalten.
+    \\-- Optional "base" (z. B. "mohawk" oder "nord") als Ausgangspunkt, dann nur Wunschfarben ändern.
+    \\-- themes = {
+    \\--     cyber = { base = "mohawk", accent = "#00FFAA", comment = "#5C7A82" },
+    \\-- }
     \\
     \\-- Eigene Tastenkürzel. "Strg+S" und "Ctrl+S" gehen beide, "" schaltet ein Kürzel ab.
     \\-- Alle Namen stehen auf der Einstellungsseite, die Hilfe (Alt+H) zeigt die Belegung.
@@ -1587,6 +1766,12 @@ pub const default_init_lua_en =
     \\-- Easiest to try: Esc → Settings → Color scheme, with ←/→.
     \\-- theme = "terminal"
     \\
+    \\-- Custom color schemes: appear right alongside the built-in ones on the settings page.
+    \\-- Optional "base" (e.g. "mohawk" or "nord") to start from, then override only what you want.
+    \\-- themes = {
+    \\--     cyber = { base = "mohawk", accent = "#00FFAA", comment = "#5C7A82" },
+    \\-- }
+    \\
     \\-- Your own shortcuts. "Ctrl+S" and "Strg+S" both work, "" switches a shortcut off.
     \\-- Every name is on the settings page, the help (Alt+H) shows the bindings.
     \\keys = {
@@ -1680,6 +1865,7 @@ extern "c" fn lua_pushvalue(L: *lua_State, idx: c_int) void;
 extern "c" fn lua_pushcclosure(L: *lua_State, f: lua_CFunction, n: c_int) void;
 extern "c" fn lua_rawget(L: *lua_State, idx: c_int) c_int;
 extern "c" fn lua_rawset(L: *lua_State, idx: c_int) void;
+extern "c" fn lua_next(L: *lua_State, idx: c_int) c_int;
 extern "c" fn lua_gettop(L: *lua_State) c_int;
 extern "c" fn lua_rawgeti(L: *lua_State, idx: c_int, n: lua_Integer) c_int;
 extern "c" fn lua_type(L: *lua_State, idx: c_int) c_int;
@@ -1962,7 +2148,7 @@ fn moveAlias(L: *lua_State, t: c_int, en: [*:0]const u8, de: [*:0]const u8) void
     lua_rawset(L, t); // en = value of de
 }
 
-/// Map all German names onto the English ones: top level, in `keys` and in `colors`.
+/// Map all German names onto the English ones: top level, in `keys`, `colors` and `themes`.
 fn applyAliases(L: *lua_State) void {
     for (setting_aliases) |a| moveAlias(L, 1, a.en, a.de);
     if (rawGlobal(L, "keys") == LUA_TTABLE) {
@@ -1973,6 +2159,18 @@ fn applyAliases(L: *lua_State) void {
     if (rawGlobal(L, "colors") == LUA_TTABLE) {
         const t = lua_gettop(L);
         for (color_aliases) |a| moveAlias(L, t, a.en, a.de);
+    }
+    luaPop(L, 1);
+    if (rawGlobal(L, "themes") == LUA_TTABLE) {
+        const themes_t = lua_gettop(L);
+        lua_pushnil(L);
+        while (lua_next(L, themes_t) != 0) {
+            if (lua_type(L, -1) == LUA_TTABLE) {
+                const sub_t = lua_gettop(L);
+                for (color_aliases) |a| moveAlias(L, sub_t, a.en, a.de);
+            }
+            luaPop(L, 1);
+        }
     }
     luaPop(L, 1);
 }
@@ -2610,4 +2808,37 @@ test "pinned settings record their exact 1-based line in init.lua" {
     try std.testing.expectEqual(@as(u32, 9), cfg.keyPinLine(.save));
     try std.testing.expectEqual(@as(u32, 10), cfg.keyPinLine(.help));
     try std.testing.expectEqual(@as(u32, 12), cfg.keyPinLine(.quit));
+}
+
+test "custom themes in init.lua work with gewaehlt.lua, base themes and German aliases" {
+    const gpa = std.testing.allocator;
+    const init_src =
+        \\themen = {
+        \\    zeta = { basis = "nord", akzent = "#00FFAA" },
+        \\    alpha = { accent = "#FF0055", cursorline = "off" },
+        \\}
+    ;
+    // Selected via gewaehlt.lua (evaluated before init.lua!) and not locked on the page.
+    var cfg = try Config.loadLayered(gpa, "theme = \"zeta\"\n", init_src);
+    defer cfg.deinit(gpa);
+    try std.testing.expect(cfg.err_msg == null);
+    try std.testing.expect(!cfg.isPinned("theme"));
+    try std.testing.expectEqual(@as(usize, 2), cfg.custom_themes.items.len);
+    try std.testing.expectEqualStrings("alpha", cfg.custom_themes.items[0].name);
+    try std.testing.expectEqualStrings("zeta", cfg.custom_themes.items[1].name);
+    try std.testing.expectEqualStrings("zeta", cfg.theme_name);
+    try std.testing.expectEqual(ColorSpec{ .rgb = .{ 0x00, 0xff, 0xaa } }, cfg.theme.akzent);
+    // Inherited from nord via `basis = "nord"`:
+    try std.testing.expectEqual(ColorSpec{ .rgb = .{ 0xa3, 0xbe, 0x8c } }, cfg.theme.zeichenkette);
+
+    // If a custom theme selected in gewaehlt.lua was deleted from init.lua, fall back cleanly.
+    var stale = try Config.loadLayered(gpa, "theme = \"gone\"\n", "minimap = true\n");
+    defer stale.deinit(gpa);
+    try std.testing.expect(stale.err_msg == null);
+    try std.testing.expectEqualStrings("terminal", stale.theme_name);
+
+    // Colliding with a built-in name is rejected.
+    var clash = try Config.loadFromSlice(gpa, "themes = { nord = { accent = \"#112233\" } }");
+    defer clash.deinit(gpa);
+    try std.testing.expect(clash.err_msg != null);
 }

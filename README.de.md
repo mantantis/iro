@@ -72,7 +72,7 @@ bleiben in beiden Gängen gleich.
 - **Folgt deinem Wallpaper.** iro liest die Palette des Terminals. Färbt dein
   Wallpaper-Werkzeug das Terminal um, färbt sich iro mit. Live.
 - **16 fertige Farbsätze** für alle, die es fest mögen, darunter zwei Retro-Sätze
-  (grüner Phosphor- und Bernstein-Röhrenmonitor).
+  (grüner Phosphor- und Bernstein-Röhrenmonitor), plus eigene Farbsätze in der `init.lua`.
 - Cursorzeile, Git-Spalte, Einrückhilfen, Klammer-Paare, Live-Farbvorschau für
   Hex-Codes, eine **Braille-Minimap**, kleine weiche Animationen und Nerd-Font-Symbole.
 - **kitty-nativ.** Logo auf der Startseite, jede Tastenkombination. Andere Terminals

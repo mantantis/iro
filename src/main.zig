@@ -3076,11 +3076,16 @@ pub const App = struct {
                 self.commitChosen(self.tr(&msg_buf, "{s}: {s}", "{s}: {s}", .{ item.label.in(self.lang), if (now) (if (self.lang == .en) "on" else "an") else (if (self.lang == .en) "off" else "aus") }));
             },
             .theme => {
-                const name = iro.settings.cycleTheme(self.cfg.theme_name, dir);
+                const picked = iro.settings.cycleThemeWithCustom(self.cfg.theme_name, self.cfg.custom_themes.items, dir);
+                var name_buf: [48]u8 = undefined;
+                const nlen = @min(picked.len, name_buf.len);
+                @memcpy(name_buf[0..nlen], picked[0..nlen]);
+                const name = name_buf[0..nlen];
                 if (std.mem.eql(u8, name, "terminal")) {
                     self.chosen.unset(gpa, item.lua, false);
                 } else {
-                    const lit = std.fmt.bufPrint(&msg_buf, "\"{s}\"", .{name}) catch return;
+                    var lit_buf: [64]u8 = undefined;
+                    const lit = std.fmt.bufPrint(&lit_buf, "\"{s}\"", .{name}) catch return;
                     self.chosen.set(gpa, item.lua, lit) catch return self.sayOom();
                 }
                 self.commitChosen(self.tr(&msg_buf, "Farbsatz: {s}", "Color scheme: {s}", .{name}));

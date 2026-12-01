@@ -890,5 +890,18 @@ keys Escape; sleep 0.2
 ok "Escape closes the health check card"         '! screen | grep -q "Optionale Werkzeuge"'
 keys C-q; sleep 0.3
 
+echo "Custom themes in init.lua"
+mkdir -p "$XDG_CONFIG_HOME/iro"
+printf 'themes = { cyber = { base = "mohawk", accent = "#00FFAA" } }\n' > "$XDG_CONFIG_HOME/iro/init.lua"
+start "$E/colors.lua"
+keys Escape; keys e; sleep 0.2; keys Left; sleep 0.3
+ok "Settings page cycles to custom theme and persists it" 'screen | grep -q "‹ cyber ›" && grep -q "theme = \"cyber\"" "$XDG_CONFIG_HOME/iro/gewaehlt.lua"'
+keys Escape; sleep 0.2; keys C-q; sleep 0.3
+start "$E/colors.lua"
+keys Escape; keys e; sleep 0.2
+ok "Custom theme survives restart via gewaehlt.lua"       'screen | grep -q "‹ cyber ›"'
+keys Escape; sleep 0.2; keys C-q; sleep 0.3
+rm -f "$XDG_CONFIG_HOME/iro/init.lua" "$XDG_CONFIG_HOME/iro/gewaehlt.lua"
+
 echo
 if [ "$fails" -eq 0 ]; then echo "All checks passed."; else echo "$fails check(s) failed."; exit 1; fi
