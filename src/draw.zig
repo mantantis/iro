@@ -1493,10 +1493,14 @@ fn drawTree(self: *App, win: vaxis.Window, arena: Allocator) void {
         });
     }
 
-    // Header: the current folder. Clicking it goes up one level.
+    // Header: the current folder. Clicking it (or selecting it with Up + Enter)
+    // goes up one level.
     const base = std.fs.path.basename(t.root);
     const head = std.fmt.allocPrint(arena, " ↑ {s}", .{if (base.len > 0) base else "/"}) catch "";
-    _ = panel.printSegment(.{ .text = text.cleanName(arena, head), .style = .{ .fg = accent, .bold = true } }, .{ .wrap = .none });
+    const head_sel = focused and self.tree_on_header;
+    const head_style: vaxis.Style = .{ .fg = accent, .bold = true, .reverse = head_sel };
+    if (head_sel) panel.child(.{ .y_off = 0, .height = 1 }).fill(.{ .style = head_style });
+    _ = panel.printSegment(.{ .text = text.cleanName(arena, head), .style = head_style }, .{ .wrap = .none });
 
     const rows = self.text_h -| 1;
     const n = t.entries.items.len;
@@ -1516,7 +1520,7 @@ fn drawTree(self: *App, win: vaxis.Window, arena: Allocator) void {
         if (i >= n) break;
         const e = t.entries.items[i];
         const row: u16 = @intCast(r + 1);
-        const selected = focused and i == t.selected;
+        const selected = focused and !self.tree_on_header and i == t.selected;
 
         // The file currently open in the editor is shown in bold.
         var is_open = false;
@@ -1673,11 +1677,11 @@ fn currentHints(self: *App, arena: Allocator) []const Hint {
     if (self.focus == .tree) {
         addHint(&base, arena, "Enter", .{ .de = "Öffnen", .en = "Open" });
         addHint(&base, arena, "←→", .{ .de = "Auf/Zu", .en = "Expand" });
+        addHint(&base, arena, "⌫", .{ .de = "Ebene hoch", .en = "Up a level" });
         addCmdHint(self, &base, arena, .tree_new_file, .{ .de = "Neue Datei", .en = "New file" });
         addCmdHint(self, &base, arena, .tree_new_dir, .{ .de = "Neuer Ordner", .en = "New folder" });
         addCmdHint(self, &base, arena, .tree_rename, .{ .de = "Umbenennen", .en = "Rename" });
         addCmdHint(self, &base, arena, .tree_trash, .{ .de = "Papierkorb", .en = "Trash" });
-        addHint(&base, arena, "⌫", .{ .de = "Ebene hoch", .en = "Up a level" });
         addCmdHint(self, &base, arena, .tree_hidden, .{ .de = "Versteckte", .en = "Hidden" });
         addHint(&base, arena, "Esc", .{ .de = "Zum Text", .en = "To text" });
         addCmdHint(self, &base, arena, .tree, .{ .de = "Baum weg", .en = "Hide tree" });

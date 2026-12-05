@@ -13,6 +13,7 @@ All notable changes to iro are documented here. The format follows
 - Hex color literals (`#RRGGBB`, `#RRGGBBAA`, `rgb(RRGGBB)`, `rgba(RRGGBBAA)`) are highlighted directly in their own color with automatic contrast (`color_preview = false` disables it).
 
 ### Fixed
+- File tree (Ctrl+B): parent folders can now also be reached with the Left arrow at the top level or by moving Up onto the folder header and pressing Enter, and the Backspace hint now fits on 80-column terminals.
 - The status bar now shortens its right side step by step on narrow terminals instead of hiding the cursor position.
 - Saving a new file or using "Save as" now adds it to the recent-files list.
 - Pressing `A` no longer cancels English confirmation prompts.

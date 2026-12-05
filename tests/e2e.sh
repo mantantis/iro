@@ -154,8 +154,14 @@ keys C-q
 ok "Quitting asks about the modified tab" 'screen | tail -1 | grep -q "Änderungen in c.txt"'
 keys v; sleep 0.4
 ok "Discarded, file unchanged"   '[ "$(cat "$E/baum/unter/c.txt")" = "tief" ]'
+start "$E/baum/unter"
+ok "Starting with a folder shows the tree" 'screen | sed -n 1p | grep -q "↑ unter" && screen | tail -1 | grep -q "unbenannt"'
+keys Left
+ok "Left at top level goes up one level" 'screen | sed -n 1p | grep -q "↑ baum" && screen | grep -q "▸ .*unter"'
+keys Home; keys Up; keys Enter
+ok "Up onto header + Enter goes up one level" 'screen | grep -q "▸ .*baum"'
+keys C-q; sleep 0.3
 start "$E/baum"
-ok "Starting with a folder shows the tree" 'screen | sed -n 1p | grep -q "↑ baum" && screen | tail -1 | grep -q "unbenannt"'
 keys BSpace
 ok "Backspace goes up one level" 'screen | grep -q "▸ .*baum"'
 keys C-q; sleep 0.3
@@ -191,7 +197,7 @@ ok "Hints in the text"               'hints | grep -q "\^S  Speichern" && hints 
 keys S-Right
 ok "Different hints with a selection" 'hints | grep -q "\^C  Kopieren" && ! hints | grep -q "Speichern"'
 keys Escape; sleep 0.3; keys C-b
-ok "Different hints in the tree"        'hints | grep -q "Enter  Öffnen" && hints | grep -q "Neue Datei"'
+ok "Different hints in the tree"        'hints | grep -q "Enter  Öffnen" && hints | grep -q "⌫  Ebene hoch" && hints | grep -q "Neue Datei"'
 keys Down; keys Enter; sleep 0.3
 ok "With two tabs: tab keys"      'hints | grep -q "Tab wechseln"'
 keys F1

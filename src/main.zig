@@ -321,6 +321,8 @@ pub const App = struct {
     /// Should the tree follow the selection? Not while scrolling with the mouse
     /// wheel.
     tree_follow: bool = true,
+    /// Is the cursor currently resting on the `↑ folder` header row of the tree?
+    tree_on_header: bool = false,
     /// What the open tree prompt is about: the folder where something new is
     /// created, or the entry being renamed or trashed.
     tree_target: ?[]u8 = null,
@@ -1798,6 +1800,7 @@ pub const App = struct {
         t.goUp(self.io) catch |err| return self.treeFailed(err);
         self.tree_top = 0;
         self.tree_follow = true;
+        self.tree_on_header = false;
     }
 
     // ───────────── Managing files in the tree ─────────────
@@ -1816,7 +1819,7 @@ pub const App = struct {
         if (!self.ensureTree()) return;
         const gpa = self.gpa;
         const t = &self.tree.?;
-        const has_sel = t.selected < t.entries.items.len;
+        const has_sel = !self.tree_on_header and t.selected < t.entries.items.len;
 
         var target: []u8 = undefined;
         var initial: []const u8 = "";
@@ -1867,6 +1870,7 @@ pub const App = struct {
         if (t.selectPath(dir)) t.expand(self.io, t.selected) catch {};
         _ = t.selectPath(path);
         self.tree_follow = true;
+        self.tree_on_header = false;
     }
 
     /// Enter in "New file" or "New folder".
@@ -2022,32 +2026,80 @@ pub const App = struct {
         self.tree_follow = true;
 
         switch (cp) {
-            Key.up => t.moveSelection(-1),
-            Key.down => t.moveSelection(1),
-            Key.page_up => t.moveSelection(-page),
-            Key.page_down => t.moveSelection(page),
-            Key.home => t.selected = 0,
-            Key.end => t.selected = n -| 1,
-            Key.enter => self.treeActivate(t.selected),
-            Key.right => if (n > 0) {
-                const e = t.entries.items[t.selected];
-                if (e.is_dir and !e.expanded) {
-                    t.expand(self.io, t.selected) catch |err| self.treeFailed(err);
-                } else if (e.is_dir) {
-                    // Already open: step into the folder, if it contains
-                    // anything.
-                    if (t.selected + 1 < n and t.entries.items[t.selected + 1].depth > e.depth) t.selected += 1;
+            Key.up => {
+                if (!self.tree_on_header and (n == 0 or t.selected == 0)) {
+                    if (!std.mem.eql(u8, t.root, "/")) {
+                        self.tree_on_header = true;
+                        self.tree_top = 0;
+                    }
+                } else if (!self.tree_on_header) {
+                    t.moveSelection(-1);
                 }
             },
-            Key.left => if (n > 0) {
-                const e = t.entries.items[t.selected];
-                if (e.is_dir and e.expanded) {
-                    t.collapse(t.selected);
-                } else if (t.parentOf(t.selected)) |parent| {
-                    t.selected = parent;
+            Key.down => {
+                if (self.tree_on_header) {
+                    if (n > 0) {
+                        self.tree_on_header = false;
+                        t.selected = 0;
+                    }
+                } else {
+                    t.moveSelection(1);
                 }
             },
-            Key.backspace => self.treeUp(),
+            Key.page_up => {
+                if (!self.tree_on_header) t.moveSelection(-page);
+            },
+            Key.page_down => {
+                if (self.tree_on_header) {
+                    if (n > 0) {
+                        self.tree_on_header = false;
+                        t.selected = @min(n - 1, @as(usize, @intCast(page)) -| 1);
+                    }
+                } else {
+                    t.moveSelection(page);
+                }
+            },
+            Key.home => {
+                self.tree_on_header = false;
+                t.selected = 0;
+            },
+            Key.end => {
+                self.tree_on_header = false;
+                t.selected = n -| 1;
+            },
+            Key.enter => if (self.tree_on_header) self.treeUp() else self.treeActivate(t.selected),
+            Key.right => {
+                if (self.tree_on_header) {
+                    if (n > 0) {
+                        self.tree_on_header = false;
+                        t.selected = 0;
+                    }
+                } else if (n > 0) {
+                    const e = t.entries.items[t.selected];
+                    if (e.is_dir and !e.expanded) {
+                        t.expand(self.io, t.selected) catch |err| self.treeFailed(err);
+                    } else if (e.is_dir) {
+                        // Already open: step into the folder, if it contains
+                        // anything.
+                        if (t.selected + 1 < n and t.entries.items[t.selected + 1].depth > e.depth) t.selected += 1;
+                    }
+                }
+            },
+            Key.left => {
+                if (self.tree_on_header or n == 0) {
+                    self.treeUp();
+                } else {
+                    const e = t.entries.items[t.selected];
+                    if (e.is_dir and e.expanded) {
+                        t.collapse(t.selected);
+                    } else if (t.parentOf(t.selected)) |parent| {
+                        t.selected = parent;
+                    } else {
+                        self.treeUp();
+                    }
+                }
+            },
+            Key.backspace, '-' => self.treeUp(),
             Key.escape => self.focus = .text,
             else => {},
         }
@@ -2906,6 +2958,14 @@ pub const App = struct {
                 self.tree_visible = true;
                 self.focus = .tree;
                 self.tree_follow = true;
+                self.tree_on_header = false;
+            },
+            .tree_up => {
+                if (!self.ensureTree()) return;
+                _ = self.upshiftToForge();
+                self.tree_visible = true;
+                self.focus = .tree;
+                self.treeUp();
             },
             .tree_hidden => {
                 if (!self.ensureTree()) return;
@@ -4067,6 +4127,7 @@ pub const App = struct {
                 if (m.row == 0) return self.treeUp();
                 const index = self.tree_top + @as(usize, @intCast(m.row)) - 1;
                 if (index < t.entries.items.len) {
+                    self.tree_on_header = false;
                     t.selected = index;
                     self.treeActivate(index);
                 }
@@ -4276,8 +4337,8 @@ const usage_de =
     \\  Tab / Shift+Tab  markierte Zeilen ein- und ausrücken
     \\  F12     speichern unter neuem Namen
     \\  Strg+B  Dateibaum holen, nochmal: Baum weg (Esc: zurück zum Text)
-    \\          im Baum: N neue Datei, O neuer Ordner, F2 umbenennen,
-    \\          Entf legt in den Papierkorb (derselbe wie im Dateimanager)
+    \\          im Baum: Rücktaste eine Ebene höher, N neue Datei, O neuer Ordner,
+    \\          F2 umbenennen, Entf in den Papierkorb (wie im Dateimanager)
     \\
     \\  Strg+P  Befehlspalette: alle Befehle zum Suchen und Auswählen
     \\  Alt+H   Hilfe: alle Tasten und Zeichen kurz erklärt
@@ -4324,8 +4385,8 @@ const usage_en =
     \\  Tab / Shift+Tab  indent / outdent selected lines
     \\  F12     save under a new name
     \\  Ctrl+B  show the file tree, again: hide it (Esc: back to the text)
-    \\          in the tree: N new file, O new folder, F2 rename,
-    \\          Del moves to the trash (the same one your file manager uses)
+    \\          in the tree: Backspace up a folder, N new file, O new folder,
+    \\          F2 rename, Del moves to the trash (same as your file manager)
     \\
     \\  Ctrl+P  command palette: every command, searchable
     \\  Alt+H   help: every key and mark explained

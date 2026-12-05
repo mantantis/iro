@@ -164,7 +164,7 @@ of `sudo iro` — your config and theme stay intact and iro never runs as root.
 | Ctrl+S / F12 | save / save as |
 | Alt+R | earlier versions of this file |
 | Ctrl+O / Ctrl+P / Alt+Z | find file / command palette / folder from zoxide |
-| Ctrl+B | file tree (inside: N new file, O new folder, F2 rename, Del trash) |
+| Ctrl+B | file tree (inside: Backspace up, N new file, O new folder, F2 rename, Del trash) |
 | Ctrl+F / F3 / Ctrl+R | find / find next / find and replace |
 | Ctrl+K / Ctrl+D | toggle comment / duplicate line |
 | Alt+Up / Alt+Down | move line |

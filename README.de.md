@@ -178,7 +178,7 @@ läuft nie als root.
 | Strg+S / F12 | speichern / speichern unter |
 | Alt+R | frühere Versionen dieser Datei |
 | Strg+O / Strg+P / Alt+Z | Datei suchen / Befehlspalette / Ordner aus zoxide |
-| Strg+B | Dateibaum (darin: N neue Datei, O neuer Ordner, F2 umbenennen, Entf Papierkorb) |
+| Strg+B | Dateibaum (darin: Rücktaste hoch, N neue Datei, O neuer Ordner, F2 umbenennen, Entf Papierkorb) |
 | Strg+F / F3 / Strg+R | suchen / weitersuchen / suchen und ersetzen |
 | Strg+K / Strg+D | Kommentar ein/aus / Zeile verdoppeln |
 | Alt+Hoch / Alt+Runter | Zeile verschieben |
