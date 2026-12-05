@@ -48,7 +48,9 @@ einen Editor zum Ricen.
 iro will weder Neovim noch Helix oder Emacs ersetzen. Wer in einem liebevoll
 getunten modalen Setup mit vierzig Plugins lebt: behalten, das ist verdient.
 iro zielt auf die Lücke zwischen *„nano, aber traurig“* und *„ich konfiguriere
-meinen Editor, statt ihn zu benutzen“*.
+meinen Editor, statt ihn zu benutzen“*. (Und falls deine Finger `hjkl`, `dd` und
+`:wq` nicht mehr verlernen wollen: `vim_mode = true` in den Einstellungen —
+modales Muskelgedächtnis ohne die Vierzig-Plugins-Steuer.)
 
 ## Warum iro?
 
@@ -141,6 +143,10 @@ nach einem Jahr Pause.
 - **Bearbeiten:** Undo/Redo wortweise, Suchen und Ersetzen, Wort-Vervollständigung,
   weicher Zeilenumbruch, Kommentar ein/aus, Ein-/Ausrücken, Zeilen verdoppeln und
   verschieben, mehrere Tabs, geteilte Ansicht.
+- **Optionaler Vim-Modus** (`vim_mode = true` oder Esc → Einstellungen): ab Werk
+  ohne Modi, auf Wunsch modal — Normal-, Insert- und Visual-Modus (`v`/`V`) mit
+  `hjkl`, Wort-/Zeilen-/Dateisprüngen, Zählern, `dd`/`yy`/`p`, `>>`/`<<`,
+  Text-Objekten (`ciw`, `di"`, `ci(`), `/`-Suche und `:wq`.
 - **Navigation:** klickbarer Dateibaum mit Anlegen/Umbenennen/Papierkorb,
   Befehlspalette mit unscharfer Suche, projektbezogene Dateisuche (Strg+O,
   nochmal drücken für das ganze Home), Ordnersprung per zoxide.
@@ -201,6 +207,7 @@ gear = "auto"               -- "blade", "forge" oder "auto"
 theme = "terminal"          -- folgt der Terminal-Palette, oder z. B. "nord", "phosphor"
 tab_width = 4
 minimap = true
+-- vim_mode = true          -- optionaler Normal-/Insert-/Visual-Modus
 keys = { tree = "Strg+E", replace = "Strg+H" }
 colors = { accent = "#00E5FF" }
 ```

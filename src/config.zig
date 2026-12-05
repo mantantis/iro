@@ -401,6 +401,7 @@ pub const Cmd = enum {
     split,
     minimap,
     gear,
+    vim_mode,
     hints,
     settings,
     open_config,
@@ -468,6 +469,7 @@ pub const cmd_specs = [_]CmdMeta{
     .{ .cmd = .split, .lua_key = "split", .lua_de = "ansicht_teilen", .name = .{ .de = "Ansicht teilen: ein/aus", .en = "Split view: on/off" }, .default_key = "Alt+V", .scope = .global },
     .{ .cmd = .minimap, .lua_key = "minimap", .lua_de = "minimap", .name = .{ .de = "Minimap: ein/aus", .en = "Minimap: on/off" }, .default_key = "Alt+M", .scope = .global },
     .{ .cmd = .gear, .lua_key = "gear", .lua_de = "gear", .name = .{ .de = "Gear wechseln: Blade ⇄ Forge", .en = "Switch gear: Blade ⇄ Forge" }, .default_key = "Alt+G", .scope = .global },
+    .{ .cmd = .vim_mode, .lua_key = "vim_mode", .lua_de = "vim_modus", .name = .{ .de = "Vim-Modus: ein/aus", .en = "Vim mode: on/off" }, .default_key = "", .scope = .global },
     .{ .cmd = .hints, .lua_key = "hints", .lua_de = "hinweise", .name = .{ .de = "Hinweisleiste: ein/aus", .en = "Hint bar: on/off" }, .default_key = "F1", .scope = .global },
     .{ .cmd = .settings, .lua_key = "settings", .lua_de = "einstellungsseite", .name = .{ .de = "Einstellungen …", .en = "Settings …" }, .default_key = "", .scope = .global },
     .{ .cmd = .open_config, .lua_key = "open_config", .lua_de = "einstellungen", .name = .{ .de = "Einstellungen öffnen (init.lua)", .en = "Open settings file (init.lua)" }, .default_key = "", .scope = .global },
@@ -777,6 +779,7 @@ pub const setting_aliases = [_]Alias{
     .{ .en = "config_guard", .de = "fallschirm" },
     .{ .en = "config_guard", .de = "parachute" },
     .{ .en = "auto_gear", .de = "automatik" },
+    .{ .en = "vim_mode", .de = "vim_modus" },
     .{ .en = "theme", .de = "thema" },
     .{ .en = "themes", .de = "themen" },
     .{ .en = "colors", .de = "farben" },
@@ -835,6 +838,7 @@ pub const bool_settings = [_]BoolSetting{
     .{ .lua = "history", .field = "history" },
     .{ .lua = "config_guard", .field = "config_guard" },
     .{ .lua = "auto_gear", .field = "auto_gear" },
+    .{ .lua = "vim_mode", .field = "vim_mode" },
 };
 
 /// Settings for which iro remembers whether init.lua sets them itself.
@@ -911,6 +915,8 @@ pub const Config = struct {
     /// Config Guard: check known system and dotfile configs before saving
     /// (fstab, sudoers, sshd_config, systemd units, shell scripts, JSON, Hyprland).
     config_guard: bool = true,
+    /// Optional Vim modal editing (Normal, Insert, Visual and Visual Line modes).
+    vim_mode: bool = false,
     theme: Theme = .{},
     /// Name of the selected theme (`theme`).
     theme_name: []const u8 = "terminal",
@@ -1649,6 +1655,7 @@ pub const default_init_lua_de =
     \\-- brackets = true        -- Klammer am Cursor und ihr Gegenstück hervorheben
     \\-- color_preview = true   -- Hex-Farben (#00E5FF, rgb(00e5ff)) im Text farbig hinterlegen
     \\-- esc_menu = true        -- Esc holt das Hauptmenü (wenn nichts anderes aufzuheben ist)
+    \\-- vim_mode = false       -- optionaler Vim-Modus (Normal/Insert/Visual, hjkl, dd/yy/p, :wq; Menü auf F10)
     \\
     \\-- Fertiger Farbsatz. "terminal" nimmt die Farben deines Terminals und folgt
     \\-- damit dem Wallpaper. Sonst: "mohawk", "nord", "gruvbox", "catppuccin", "tokyonight",
@@ -1760,6 +1767,7 @@ pub const default_init_lua_en =
     \\-- brackets = true        -- highlight the bracket at the cursor and its partner
     \\-- color_preview = true   -- highlight hex colors (#00E5FF, rgb(00e5ff)) in their own color
     \\-- esc_menu = true        -- Esc opens the main menu (when there's nothing else to cancel)
+    \\-- vim_mode = false       -- optional Vim mode (Normal/Insert/Visual, hjkl, dd/yy/p, :wq; menu on F10)
     \\
     \\-- Ready-made color scheme. "terminal" uses your terminal's colors and so
     \\-- follows your wallpaper. Others: "mohawk", "nord", "gruvbox", "catppuccin", "tokyonight",

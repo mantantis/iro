@@ -28,6 +28,7 @@ pub const history = @import("history.zig");
 pub const guard = @import("guard.zig");
 pub const signals = @import("signals.zig");
 pub const health = @import("health.zig");
+pub const vim = @import("vim.zig");
 
 pub const Buffer = buffer.Buffer;
 pub const Pos = buffer.Pos;
@@ -59,4 +60,5 @@ test {
     _ = history;
     _ = guard;
     _ = health;
+    _ = vim;
 }

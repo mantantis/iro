@@ -909,5 +909,47 @@ ok "Custom theme survives restart via gewaehlt.lua"       'screen | grep -q "‹
 keys Escape; sleep 0.2; keys C-q; sleep 0.3
 rm -f "$XDG_CONFIG_HOME/iro/init.lua" "$XDG_CONFIG_HOME/iro/gewaehlt.lua"
 
+echo "Vim mode (vim_mode = true)"
+mkdir -p "$XDG_CONFIG_HOME/iro"
+printf 'vim_mode = true\n' > "$XDG_CONFIG_HOME/iro/init.lua"
+t kill-server 2>/dev/null; sleep 0.4
+t new-session -d -x 90 -y 20 "env XDG_STATE_HOME='$XDG_STATE_HOME' XDG_CONFIG_HOME='$XDG_CONFIG_HOME' '$IRO'; sleep 60"
+sleep 2.2
+ok "Start screen shows F10 and i hint in Vim mode" 'screen | grep -q "F10  *Hauptmenü" && ! screen | grep -q "Esc  *Hauptmenü" && screen | grep -q "Drück i, um"'
+lit ':q'; keys Enter; sleep 0.3
+printf 'first line\nsecond "old" line\nthird word\n' > "$E/vim.txt"
+start "$E/vim.txt"
+ok "Starts in NORMAL mode" 'screen | tail -1 | grep -q "NORMAL"'
+keys Escape; sleep 0.15; keys Escape; sleep 0.15
+ok "Esc in Normal stays quiet (no menu)" '! screen | grep -q "色 IRO"'
+keys F10; sleep 0.2
+ok "F10 still opens the main menu" 'screen | grep -q "色 IRO"'
+keys Escape; sleep 0.2
+lit 'i'; sleep 0.15
+ok "i switches to INSERT mode" 'screen | tail -1 | grep -q "INSERT"'
+lit 'TOP '; keys Escape; sleep 0.15
+ok "Typed text and Esc returns to NORMAL" 'screen | sed -n 1p | grep -q "TOP first line" && screen | tail -1 | grep -q "NORMAL"'
+# dd + p swaps line 1 and line 2
+lit 'dd'; sleep 0.15; lit 'p'; sleep 0.15
+ok "dd + p moves line below next line" 'screen | sed -n 1p | grep -q "second \"old\" line" && screen | sed -n 2p | grep -q "TOP first line"'
+# ci" replaces inside quotes
+lit 'ggci"'; sleep 0.15; lit 'NEW'; keys Escape; sleep 0.15
+ok "ci\" replaces text inside quotes" 'screen | sed -n 1p | grep -q "second \"NEW\" line"'
+# u undoes and Ctrl+R redoes
+lit 'u'; sleep 0.15
+ok "u undoes the last edit" 'screen | sed -n 1p | grep -q "second \"old\" line"'
+keys C-r; sleep 0.15
+ok "Ctrl+R redoes in Normal mode" 'screen | sed -n 1p | grep -q "second \"NEW\" line"'
+# Visual Line: V + j + > indents two lines
+lit 'ggVj>'; sleep 0.15
+ok "V + j + > indents two lines" 'screen | sed -n 1p | grep -q "    second \"NEW\" line" && screen | sed -n 2p | grep -q "    TOP first line"'
+# / search + Enter + cw edits from match start
+lit '/word'; keys Enter; sleep 0.15; lit 'cw'; sleep 0.15; lit 'DONE'; keys Escape; sleep 0.15
+ok "/word + Enter + cw replaces match" 'screen | sed -n 3p | grep -q "third DONE"'
+# :wq saves and exits cleanly
+lit ':wq'; keys Enter; sleep 0.4
+ok ":wq saves and exits" '[ "$(t display -p "#{pane_current_command}")" = "sleep" ] && grep -q "third DONE" "$E/vim.txt" && grep -q "    second \"NEW\" line" "$E/vim.txt"'
+rm -f "$XDG_CONFIG_HOME/iro/init.lua" "$XDG_CONFIG_HOME/iro/gewaehlt.lua"
+
 echo
 if [ "$fails" -eq 0 ]; then echo "All checks passed."; else echo "$fails check(s) failed."; exit 1; fi

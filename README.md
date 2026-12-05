@@ -46,7 +46,9 @@ one keystroke or one menu away.
 iro is not trying to replace Neovim, Helix or Emacs. If you live inside a
 carefully tuned modal setup with forty plugins, keep it. You have earned it.
 iro aims at the space between *“nano, but I'm sad”* and *“I'm configuring my
-editor instead of using it.”*
+editor instead of using it.”* (Though if your fingers refuse to unlearn `hjkl`,
+`dd` and `:wq`, flip `vim_mode = true` in Settings — modal muscle memory without
+the forty-plugin tax.)
 
 ## Why iro?
 
@@ -129,6 +131,10 @@ nothing to install, nothing to update, no config archaeology after a year away.
 
 - **Editing:** word-wise undo/redo, find and replace, word completion, soft wrap,
   toggle comment, indent/outdent, duplicate and move lines, multiple tabs, split view.
+- **Optional Vim mode** (`vim_mode = true` or Esc → Settings): modeless by default,
+  modal on demand — Normal, Insert and Visual (`v`/`V`) modes with `hjkl`,
+  word/line/file motions, counts, `dd`/`yy`/`p`, `>>`/`<<`, text objects (`ciw`,
+  `di"`, `ci(`), `/` search and `:wq`.
 - **Navigation:** clickable file tree with create/rename/trash, command palette with
   fuzzy search, project-aware file search (Ctrl+O, press again for your whole
   home), folder jumps via zoxide.
@@ -187,6 +193,7 @@ gear = "auto"               -- "blade", "forge" or "auto"
 theme = "terminal"          -- follow the terminal palette, or e.g. "nord", "phosphor"
 tab_width = 4
 minimap = true
+-- vim_mode = true          -- optional Normal / Insert / Visual keys
 keys = { tree = "Ctrl+E", replace = "Ctrl+H" }
 colors = { accent = "#00E5FF" }
 ```

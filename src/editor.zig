@@ -63,6 +63,9 @@ pub const Editor = struct {
     saved_id: u64 = 0,
     group_counter: u64 = 0,
     merge: Merge = .none,
+    /// When set (e.g. during a Vim Insert/Change session), every edit stays in
+    /// this undo group until `endGroup()`.
+    pinned_group: ?u64 = null,
     /// Lowest line changed since the last query. The UI reads it to recompute
     /// syntax colours from there on.
     dirty_from: usize = std.math.maxInt(usize),
@@ -113,6 +116,22 @@ pub const Editor = struct {
 
     pub fn markSaved(self: *Editor) void {
         self.saved_id = self.topId();
+        self.merge = .none;
+        if (self.pinned_group != null) {
+            self.group_counter += 1;
+            self.pinned_group = self.group_counter;
+        }
+    }
+
+    /// Groups all following edits into one undo step until `endGroup()`.
+    pub fn beginGroup(self: *Editor) void {
+        self.group_counter += 1;
+        self.merge = .none;
+        self.pinned_group = self.group_counter;
+    }
+
+    pub fn endGroup(self: *Editor) void {
+        self.pinned_group = null;
         self.merge = .none;
     }
 
@@ -224,6 +243,7 @@ pub const Editor = struct {
     }
 
     fn newGroup(self: *Editor, kind: Merge) u64 {
+        if (self.pinned_group) |g| return g;
         if (kind == .none or kind != self.merge) self.group_counter += 1;
         self.merge = kind;
         return self.group_counter;
@@ -692,9 +712,254 @@ pub const Editor = struct {
         return txt;
     }
 
+    /// Deletes the range `[start, end)` as one undo step and returns the removed
+    /// bytes. Caller owns the result.
+    pub fn deleteRange(self: *Editor, gpa: Allocator, start_in: Pos, end_in: Pos) Error!?[]u8 {
+        const start = self.snapPos(Pos.min(start_in, end_in));
+        const end = self.snapPos(Pos.max(start_in, end_in));
+        if (start.eql(end)) return null;
+        const txt = try self.buf.copyRange(gpa, start, end);
+        errdefer gpa.free(txt);
+        self.goal = null;
+        self.anchor = null;
+        const group = self.newGroup(.none);
+        const mark = self.undo_stack.items.len;
+        errdefer self.rollbackTo(mark);
+        try self.applyDelete(group, start, end);
+        self.cursor = start;
+        return txt;
+    }
+
+    /// Copies lines `first..=last` (inclusive) with a trailing newline. Caller
+    /// owns the result.
+    pub fn copyLineRange(self: *const Editor, gpa: Allocator, first_in: usize, last_in: usize) Allocator.Error![]u8 {
+        const count = self.buf.lineCount();
+        const first = @min(first_in, count - 1);
+        const last = @min(@max(first, last_in), count - 1);
+        const body = try self.buf.copyRange(gpa, .{ .line = first, .col = 0 }, .{ .line = last, .col = self.buf.line(last).len });
+        defer gpa.free(body);
+        return std.mem.concat(gpa, u8, &.{ body, "\n" });
+    }
+
+    /// Cuts lines `first..=last` (inclusive) as one undo step and returns the
+    /// yanked lines with a trailing newline. Caller owns the result.
+    pub fn cutLineRange(self: *Editor, gpa: Allocator, first_in: usize, last_in: usize) Error!?[]u8 {
+        const count = self.buf.lineCount();
+        const first = @min(first_in, count - 1);
+        const last = @min(@max(first, last_in), count - 1);
+        if (count == 1 and self.buf.line(0).len == 0) return null;
+
+        const txt = try self.copyLineRange(gpa, first, last);
+        errdefer gpa.free(txt);
+
+        const start: Pos, const end: Pos = if (last + 1 < count)
+            .{ .{ .line = first, .col = 0 }, .{ .line = last + 1, .col = 0 } }
+        else if (first > 0)
+            .{ .{ .line = first - 1, .col = self.buf.line(first - 1).len }, .{ .line = last, .col = self.buf.line(last).len } }
+        else
+            .{ .{ .line = 0, .col = 0 }, .{ .line = last, .col = self.buf.line(last).len } };
+
+        self.goal = null;
+        self.anchor = null;
+        const group = self.newGroup(.none);
+        const mark = self.undo_stack.items.len;
+        errdefer self.rollbackTo(mark);
+        try self.applyDelete(group, start, end);
+        const target_line = @min(first, self.buf.lineCount() - 1);
+        self.cursor = .{ .line = target_line, .col = text.indentLen(self.buf.line(target_line)) };
+        return txt;
+    }
+
+    /// Replaces lines `first..=last` with a single line keeping `first`'s
+    /// indentation, leaving the cursor ready for Insert mode. Returns the old
+    /// lines (with trailing newline); caller owns the result.
+    pub fn changeLineRange(self: *Editor, gpa: Allocator, first_in: usize, last_in: usize) Error![]u8 {
+        const count = self.buf.lineCount();
+        const first = @min(first_in, count - 1);
+        const last = @min(@max(first, last_in), count - 1);
+        const txt = try self.copyLineRange(gpa, first, last);
+        errdefer gpa.free(txt);
+
+        const indent = text.indentLen(self.buf.line(first));
+        const start: Pos = .{ .line = first, .col = indent };
+        const end: Pos = .{ .line = last, .col = self.buf.line(last).len };
+        self.goal = null;
+        self.anchor = null;
+        const group = self.newGroup(.none);
+        const mark = self.undo_stack.items.len;
+        errdefer self.rollbackTo(mark);
+        try self.applyDelete(group, start, end);
+        self.cursor = start;
+        return txt;
+    }
+
+    /// Indents (`indent_in = true`) or outdents (`false`) lines `first..=last`
+    /// as one undo step and places the cursor on the first non-blank of `first`.
+    pub fn indentLineRange(self: *Editor, first_in: usize, last_in: usize, indent_in: bool) Error!void {
+        const count = self.buf.lineCount();
+        const first = @min(first_in, count - 1);
+        const last = @min(@max(first, last_in), count - 1);
+        const unit = self.indentUnit();
+        const group = self.newGroup(.none);
+        const mark = self.undo_stack.items.len;
+        errdefer self.rollbackTo(mark);
+        self.goal = null;
+        self.anchor = null;
+
+        var line = first;
+        while (line <= last) : (line += 1) {
+            const l = self.buf.line(line);
+            if (indent_in) {
+                if (l.len == 0) continue;
+                _ = try self.applyInsert(group, .{ .line = line, .col = 0 }, unit);
+            } else {
+                var n: usize = 0;
+                if (l.len > 0 and l[0] == '\t') {
+                    n = 1;
+                } else {
+                    while (n < l.len and n < self.tab_width and l[n] == ' ') n += 1;
+                }
+                if (n == 0) continue;
+                try self.applyDelete(group, .{ .line = line, .col = 0 }, .{ .line = line, .col = n });
+            }
+        }
+        self.cursor = .{ .line = first, .col = text.indentLen(self.buf.line(first)) };
+    }
+
+    /// Opens a fresh line above the cursor keeping the current line's
+    /// indentation, placing the cursor at the end of that indentation.
+    pub fn openLineAbove(self: *Editor) Error!void {
+        const line = self.cursor.line;
+        const l = self.buf.line(line);
+        const indent = text.indentLen(l);
+        const group = self.newGroup(.none);
+        const mark = self.undo_stack.items.len;
+        errdefer self.rollbackTo(mark);
+        self.goal = null;
+        self.anchor = null;
+
+        var stack_buf: [256]u8 = undefined;
+        if (indent + 1 <= stack_buf.len) {
+            @memcpy(stack_buf[0..indent], l[0..indent]);
+            stack_buf[indent] = '\n';
+            _ = try self.applyInsert(group, .{ .line = line, .col = 0 }, stack_buf[0 .. indent + 1]);
+        } else {
+            const tmp = try self.gpa.alloc(u8, indent + 1);
+            defer self.gpa.free(tmp);
+            @memcpy(tmp[0..indent], l[0..indent]);
+            tmp[indent] = '\n';
+            _ = try self.applyInsert(group, .{ .line = line, .col = 0 }, tmp);
+        }
+        self.cursor = .{ .line = line, .col = indent };
+    }
+
+    /// Joins `steps` following lines onto the current line (Vim `J`).
+    pub fn joinLines(self: *Editor, steps: usize) Error!void {
+        const joins = @max(steps, 1);
+        const group = self.newGroup(.none);
+        const mark = self.undo_stack.items.len;
+        errdefer self.rollbackTo(mark);
+        self.goal = null;
+        self.anchor = null;
+
+        var last_join_col = self.cursor.col;
+        var done: usize = 0;
+        while (done < joins and self.cursor.line + 1 < self.buf.lineCount()) : (done += 1) {
+            const line = self.cursor.line;
+            const cur = self.buf.line(line);
+            const next = self.buf.line(line + 1);
+            const next_ind = text.indentLen(next);
+            const cur_end = cur.len;
+            const need_space = cur_end > 0 and next_ind < next.len and cur[cur_end - 1] != ' ' and cur[cur_end - 1] != '\t';
+            try self.applyDelete(group, .{ .line = line, .col = cur_end }, .{ .line = line + 1, .col = next_ind });
+            last_join_col = cur_end;
+            if (need_space) {
+                _ = try self.applyInsert(group, .{ .line = line, .col = cur_end }, " ");
+            }
+        }
+        if (done > 0) self.cursor = .{ .line = self.cursor.line, .col = last_join_col };
+    }
+
+    /// Replaces the single grapheme under the cursor on the current line (Vim `r`).
+    pub fn replaceChar(self: *Editor, replacement: []const u8) Error!void {
+        if (replacement.len == 0) return;
+        if (!std.unicode.utf8ValidateSlice(replacement)) return error.InvalidUtf8;
+        const l = self.curLine();
+        if (self.cursor.col >= l.len) return;
+        const end_col = text.nextBoundary(l, self.cursor.col);
+        if (end_col == self.cursor.col) return;
+        const group = self.newGroup(.none);
+        const mark = self.undo_stack.items.len;
+        errdefer self.rollbackTo(mark);
+        self.goal = null;
+        self.anchor = null;
+        const pos = self.cursor;
+        try self.applyDelete(group, pos, .{ .line = pos.line, .col = end_col });
+        _ = try self.applyInsert(group, pos, replacement);
+        self.cursor = pos;
+    }
+
+    /// Toggles ASCII letter case across `[start, end)` as one undo step.
+    pub fn toggleCaseRange(self: *Editor, start_in: Pos, end_in: Pos) Error!void {
+        const start = self.snapPos(Pos.min(start_in, end_in));
+        const end = self.snapPos(Pos.max(start_in, end_in));
+        if (start.eql(end)) return;
+        const old = try self.buf.copyRange(self.gpa, start, end);
+        defer self.gpa.free(old);
+        const swapped = try self.gpa.dupe(u8, old);
+        defer self.gpa.free(swapped);
+        var changed = false;
+        for (swapped) |*ch| {
+            if (ch.* >= 'a' and ch.* <= 'z') {
+                ch.* -= 32;
+                changed = true;
+            } else if (ch.* >= 'A' and ch.* <= 'Z') {
+                ch.* += 32;
+                changed = true;
+            }
+        }
+        if (!changed) return;
+        const group = self.newGroup(.none);
+        const mark = self.undo_stack.items.len;
+        errdefer self.rollbackTo(mark);
+        self.goal = null;
+        self.anchor = null;
+        try self.applyDelete(group, start, end);
+        _ = try self.applyInsert(group, start, swapped);
+        self.cursor = start;
+    }
+
+    /// Line-wise paste below or above the current line (Vim `p` / `P`).
+    pub fn pasteLines(self: *Editor, txt: []const u8, below: bool) Error!void {
+        if (txt.len == 0) return;
+        if (!std.unicode.utf8ValidateSlice(txt)) return error.InvalidUtf8;
+        const body = std.mem.trimEnd(u8, txt, "\n");
+        const group = self.newGroup(.none);
+        const mark = self.undo_stack.items.len;
+        errdefer self.rollbackTo(mark);
+        self.goal = null;
+        self.anchor = null;
+
+        if (below) {
+            const line = self.cursor.line;
+            const ins = try std.mem.concat(self.gpa, u8, &.{ "\n", body });
+            defer self.gpa.free(ins);
+            _ = try self.applyInsert(group, .{ .line = line, .col = self.buf.line(line).len }, ins);
+            const target = line + 1;
+            self.cursor = .{ .line = target, .col = text.indentLen(self.buf.line(target)) };
+        } else {
+            const line = self.cursor.line;
+            const ins = try std.mem.concat(self.gpa, u8, &.{ body, "\n" });
+            defer self.gpa.free(ins);
+            _ = try self.applyInsert(group, .{ .line = line, .col = 0 }, ins);
+            self.cursor = .{ .line = line, .col = text.indentLen(self.buf.line(line)) };
+        }
+    }
+
     // ───────────── Undo and redo ─────────────
 
     pub fn undo(self: *Editor) Allocator.Error!bool {
+        self.pinned_group = null;
         self.merge = .none;
         self.goal = null;
         const items = self.undo_stack.items;
@@ -719,6 +984,7 @@ pub const Editor = struct {
     }
 
     pub fn redo(self: *Editor) Allocator.Error!bool {
+        self.pinned_group = null;
         self.merge = .none;
         self.goal = null;
         const items = self.redo_stack.items;

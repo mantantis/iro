@@ -55,7 +55,7 @@ const Event = union(enum) {
 
 const Loop = vaxis.Loop(Event);
 
-pub const PromptKind = enum { search, save_as, open, goto_line, tree_new_file, tree_new_dir, tree_rename, confirm_quit, confirm_close, confirm_overwrite, confirm_guard, confirm_trash, recover, confirm_replace_file, replace_find, replace_with, confirm_each };
+pub const PromptKind = enum { search, save_as, open, goto_line, tree_new_file, tree_new_dir, tree_rename, confirm_quit, confirm_close, confirm_overwrite, confirm_guard, confirm_trash, recover, confirm_replace_file, replace_find, replace_with, confirm_each, vim_cmd };
 
 pub const Prompt = struct {
     kind: PromptKind,
@@ -335,6 +335,8 @@ pub const App = struct {
     /// UI language, and the system's for `language = "auto"`.
     lang: Lang = .de,
     sys_lang: Lang = .de,
+    /// State of the optional Vim modal editing mode (`cfg.vim_mode`).
+    vim: iro.vim.State = .{},
 
     msg_buf: [240]u8 = undefined,
     msg_len: usize = 0,
@@ -850,6 +852,10 @@ pub const App = struct {
             self.flash_frames = 0;
             self.flash_line = null;
             self.tree_anim_w = 0;
+        }
+        if (!self.cfg.vim_mode) {
+            self.vim = .{};
+            for (self.docs.items) |doc| doc.ed.endGroup();
         }
         if (self.tree) |*t| {
             if (t.show_hidden != self.cfg.show_hidden) {
@@ -1494,6 +1500,7 @@ pub const App = struct {
         self.closeComp();
         self.last_click = null;
         self.closePrompt();
+        if (self.cfg.vim_mode) self.vim.onTabSwitch(&self.d.ed);
         if (self.d.swap_path == null) self.initSwapPath() catch {};
         if (!self.d.recover_checked) {
             self.d.recover_checked = true;
@@ -2101,7 +2108,15 @@ pub const App = struct {
             },
             Key.backspace, '-' => self.treeUp(),
             Key.escape => self.focus = .text,
-            else => {},
+            else => if (self.cfg.vim_mode and !key.mods.ctrl and !key.mods.alt and !key.mods.super) {
+                switch (cp) {
+                    'k' => self.treeKey(.{ .codepoint = Key.up }),
+                    'j' => self.treeKey(.{ .codepoint = Key.down }),
+                    'h' => self.treeKey(.{ .codepoint = Key.left }),
+                    'l' => self.treeKey(.{ .codepoint = Key.right }),
+                    else => {},
+                }
+            },
         }
     }
 
@@ -2227,6 +2242,12 @@ pub const App = struct {
             self.say(true, "Einfügen geht nur im Text ({s} wechselt dorthin)", "Pasting only works in the text ({s} goes there)", .{"Esc"});
         } else {
             self.closeComp();
+            if (self.cfg.vim_mode and (self.vim.mode == .visual or self.vim.mode == .visual_line)) {
+                if (self.vim.visualRange(&self.d.ed)) |r| self.d.ed.selectRange(r);
+                self.vim.mode = .normal;
+                self.vim.from_editor_sel = false;
+                self.vim.clearPending();
+            }
             self.insertPasted(txt);
             self.d.follow = true;
         }
@@ -2940,7 +2961,10 @@ pub const App = struct {
                 const did = ed.redo() catch return self.sayOom();
                 if (!did) self.say(false, "Nichts zu wiederholen", "Nothing to redo", .{});
             },
-            .select_all => ed.selectAll(),
+            .select_all => {
+                ed.selectAll();
+                if (self.cfg.vim_mode and self.vim.mode != .insert) self.vim.enterFromEditorSelection(ed);
+            },
             .copy => self.copy(false),
             .cut => self.copy(true),
             .paste => self.paste(false),
@@ -3001,6 +3025,11 @@ pub const App = struct {
                 self.setMsg(false, "{s}", .{if (self.cfg.minimap) self.pick("Minimap eingeblendet", "Minimap shown") else self.pick("Minimap ausgeblendet", "Minimap hidden")});
             },
             .gear => self.shiftGear(if (self.gear == .blade) .forge else .blade),
+            .vim_mode => {
+                self.cfg.vim_mode = !self.cfg.vim_mode;
+                self.vim.resetToNormal(&self.d.ed);
+                self.setMsg(false, "{s}", .{if (self.cfg.vim_mode) self.pick("Vim-Modus eingeschaltet (Menü: F10)", "Vim mode on (menu: F10)") else self.pick("Vim-Modus ausgeschaltet", "Vim mode off")});
+            },
             .complete => self.startComplete(),
             .wrap => {
                 self.cfg.wrap = !self.cfg.wrap;
@@ -3613,7 +3642,7 @@ pub const App = struct {
                 }
                 return;
             },
-            .search, .save_as, .open, .goto_line, .tree_new_file, .tree_new_dir, .tree_rename, .replace_find, .replace_with => {},
+            .search, .save_as, .open, .goto_line, .tree_new_file, .tree_new_dir, .tree_rename, .replace_find, .replace_with, .vim_cmd => {},
         }
 
         const p = &self.prompt.?;
@@ -3626,7 +3655,12 @@ pub const App = struct {
             switch (kind) {
                 .search => {
                     self.rememberSearch();
-                    self.runSearch(!key.mods.shift, false);
+                    if (self.cfg.vim_mode and self.vim.mode != .insert) {
+                        self.closePrompt();
+                        if (self.d.ed.selection()) |sel| self.d.ed.setCursor(sel.start, false);
+                    } else {
+                        self.runSearch(!key.mods.shift, false);
+                    }
                 },
                 .tree_new_file => self.treeCreate(false, p.input.items),
                 .tree_new_dir => self.treeCreate(true, p.input.items),
@@ -3692,6 +3726,12 @@ pub const App = struct {
                         self.triggerFlash(self.d.ed.cursor.line);
                     }
                 },
+                .vim_cmd => {
+                    const cmd_copy = self.gpa.dupe(u8, p.input.items) catch return self.sayOom();
+                    defer self.gpa.free(cmd_copy);
+                    self.closePrompt();
+                    self.executeVimEx(cmd_copy);
+                },
                 else => {},
             }
             return;
@@ -3704,7 +3744,9 @@ pub const App = struct {
         // Suggestions from the last completion disappear when you keep typing.
         if (kind != .search) self.msg_len = 0;
         if (cp == Key.tab and (kind == .open or kind == .save_as)) return self.completePrompt();
+        if (cp == Key.tab and kind == .vim_cmd) return self.completeVimEx();
         if (cp == Key.backspace) {
+            if (kind == .vim_cmd and p.input.items.len == 0) return self.closePrompt();
             if (key.mods.ctrl) {
                 p.input.clearRetainingCapacity();
             } else {
@@ -3885,6 +3927,18 @@ pub const App = struct {
             if (cp == Key.right) return self.switchSplitSide(true);
         }
 
+        // In Vim mode, Normal/Visual own Esc, Ctrl+R (Redo) and Ctrl+D/Ctrl+U
+        // (half-page scroll) before global shortcut matching.
+        if (self.cfg.vim_mode and self.focus == .text) {
+            const vim_takes_ctrl = self.vim.mode != .insert and key.mods.ctrl and !key.mods.alt and
+                (cp == 'd' or cp == 'D' or cp == 'u' or cp == 'U' or (self.vim.mode == .normal and (cp == 'r' or cp == 'R')));
+            const vim_takes_esc = cp == Key.escape and !key.mods.ctrl and !key.mods.alt;
+            if (vim_takes_ctrl or vim_takes_esc) {
+                self.closeComp();
+                return self.handleVimKey(key);
+            }
+        }
+
         if (self.cfg.matchKey(key, self.focus == .tree)) |cmd| {
             self.closeComp();
             return self.runCommand(cmd);
@@ -3897,6 +3951,10 @@ pub const App = struct {
             return;
         }
         if (self.focus == .tree) return self.treeKey(key);
+
+        if (self.cfg.vim_mode and self.vim.mode != .insert) {
+            return self.handleVimKey(key);
+        }
 
         self.msg_len = 0;
         self.d.follow = true;
@@ -3956,6 +4014,359 @@ pub const App = struct {
             error.InvalidUtf8 => {},
         };
         if (self.comp_open) self.refreshComp();
+    }
+
+    // ───────────── Vim modal editing ─────────────
+
+    fn handleVimKey(self: *App, key: Key) void {
+        self.msg_len = 0;
+        self.d.follow = true;
+        const ed = &self.d.ed;
+        const page = @max(self.text_h, 2) - 1;
+        const was_normal_esc = key.codepoint == Key.escape and !key.mods.ctrl and !key.mods.alt and
+            self.vim.mode == .normal and !self.vim.hasPending();
+
+        const out = self.vim.handleKey(self.gpa, ed, key, page, self.d.read_only) catch |err| {
+            switch (err) {
+                error.OutOfMemory => self.sayOom(),
+                error.InvalidUtf8 => {},
+            }
+            return;
+        };
+
+        if (was_normal_esc) self.show_hits = false;
+
+        switch (out) {
+            .handled, .pass_through => {},
+            .locked_edit => _ = self.locked(),
+            .yank => |y| {
+                defer self.gpa.free(y.text);
+                self.clip_is_line = y.is_line;
+                self.clipboard.clearRetainingCapacity();
+                self.clipboard.appendSlice(self.gpa, y.text) catch {};
+                self.vx.copyToSystemClipboard(self.tty.writer(), y.text, self.gpa) catch {};
+                if (y.flash_line) |ln| self.triggerFlash(ln);
+                if (!y.cut) {
+                    self.setMsg(false, "{s}", .{if (y.is_line) self.pick("Zeile(n) kopiert", "Line(s) yanked") else self.pick("Kopiert", "Yanked")});
+                }
+            },
+            .paste => |p| self.pasteVim(p.after, p.count),
+            .undo => self.runCommand(.undo),
+            .redo => self.runCommand(.redo),
+            .toggle_comment => |span| {
+                const last_col = ed.buf.line(span.last).len;
+                ed.selectRange(.{ .start = .{ .line = span.first, .col = 0 }, .end = .{ .line = span.last, .col = last_col } });
+                self.runCommand(.comment);
+                ed.clearSelection();
+                ed.setCursor(.{ .line = span.first, .col = text.indentLen(ed.buf.line(span.first)) }, false);
+            },
+            .open_search => {
+                self.search_origin = ed.cursor;
+                self.openPrompt(.search, "");
+            },
+            .search_next => |forward| {
+                self.show_hits = true;
+                self.runSearch(forward, false);
+                if (ed.selection()) |sel| ed.setCursor(sel.start, false);
+            },
+            .search_word => {
+                const pos = ed.cursor;
+                ed.selectWordAt(pos);
+                if (ed.selectedText(self.gpa) catch null) |w| {
+                    defer self.gpa.free(w);
+                    const trimmed = std.mem.trim(u8, w, " \t");
+                    if (trimmed.len > 0) {
+                        self.last_search.clearRetainingCapacity();
+                        self.last_search.appendSlice(self.gpa, trimmed) catch {};
+                        self.show_hits = true;
+                        self.runSearch(true, false);
+                        if (ed.selection()) |sel| ed.setCursor(sel.start, false);
+                        return;
+                    }
+                }
+                ed.setCursor(pos, false);
+            },
+            .open_ex => self.openPrompt(.vim_cmd, ""),
+            .save_quit => self.vimSaveAndQuit(true),
+            .force_quit => self.vimForceQuit(false),
+        }
+    }
+
+    fn pasteVim(self: *App, after: bool, count: usize) void {
+        if (self.locked()) return;
+        const gpa = self.gpa;
+        var owned: ?[]u8 = null;
+        defer if (owned) |o| gpa.free(o);
+
+        var txt: []const u8 = self.clipboard.items;
+        var is_line = self.clip_is_line;
+
+        const result = fileio.runHelper(
+            gpa,
+            self.io,
+            &.{ "wl-paste", "--no-newline" },
+            .limited(64 * 1024 * 1024),
+            .limited(64 * 1024),
+        ) catch null;
+        if (result) |r| {
+            defer gpa.free(r.stderr);
+            if (r.term == .exited and r.term.exited == 0 and r.stdout.len > 0) {
+                const mine = self.clipboard.items;
+                if (self.clip_is_line and
+                    std.mem.eql(u8, std.mem.trimEnd(u8, r.stdout, "\n"), std.mem.trimEnd(u8, mine, "\n")))
+                {
+                    gpa.free(r.stdout);
+                    txt = mine;
+                    is_line = true;
+                } else {
+                    owned = r.stdout;
+                    txt = r.stdout;
+                    is_line = false;
+                }
+            } else {
+                gpa.free(r.stdout);
+            }
+        }
+        if (txt.len == 0) return;
+
+        const repeats = @min(@max(count, 1), 100);
+        const ed = &self.d.ed;
+        var k: usize = 0;
+        while (k < repeats) : (k += 1) {
+            if (is_line) {
+                ed.pasteLines(txt, after) catch |err| switch (err) {
+                    error.InvalidUtf8 => return self.say(true, "Einfügen abgelehnt: Inhalt ist kein gültiger Text", "Paste refused: the content is not valid text", .{}),
+                    error.OutOfMemory => return self.sayOom(),
+                };
+            } else {
+                if (after and k == 0) {
+                    const l = ed.buf.line(ed.cursor.line);
+                    if (ed.cursor.col < l.len) {
+                        ed.setCursor(.{ .line = ed.cursor.line, .col = text.nextBoundary(l, ed.cursor.col) }, false);
+                    }
+                }
+                self.insertPasted(txt);
+            }
+        }
+        if (!is_line and ed.cursor.col > 0) {
+            const l = ed.buf.line(ed.cursor.line);
+            ed.setCursor(.{ .line = ed.cursor.line, .col = text.prevBoundary(l, ed.cursor.col) }, false);
+        }
+        self.d.follow = true;
+    }
+
+    fn vimSaveAndQuit(self: *App, skip_if_clean: bool) void {
+        const last_tab = self.docs.items.len == 1;
+        if (skip_if_clean and !self.d.ed.isModified() and self.d.path != null) {
+            if (last_tab) {
+                self.removeSwap(self.d);
+                self.should_quit = true;
+            } else {
+                self.closeCurrent();
+            }
+            return;
+        }
+        if (self.locked()) return;
+        self.after_save = if (last_tab) .quit else .close;
+        self.save(.{});
+    }
+
+    fn vimForceQuit(self: *App, all: bool) void {
+        if (all or self.docs.items.len == 1) {
+            for (self.docs.items) |doc| self.removeSwap(doc);
+            self.should_quit = true;
+        } else {
+            self.closeCurrent();
+        }
+    }
+
+    fn completeVimEx(self: *App) void {
+        const p = &self.prompt.?;
+        const raw = p.input.items;
+        const prefixes = [_][]const u8{ "edit ", "e ", "write ", "w " };
+        var matched: ?[]const u8 = null;
+        for (prefixes) |pre| {
+            if (std.mem.startsWith(u8, raw, pre)) {
+                matched = pre;
+                break;
+            }
+        }
+        const pre = matched orelse return;
+        const arg = raw[pre.len..];
+        const cut = if (std.mem.lastIndexOfScalar(u8, arg, '/')) |i| i + 1 else 0;
+        const shown_dir = arg[0..cut];
+        const stem = arg[cut..];
+        const real_dir = if (shown_dir.len == 0) "." else self.expandHome(self.frame.allocator(), shown_dir);
+        var found = iro.finder.complete(self.gpa, self.io, real_dir, stem) catch
+            return self.say(true, "Diesen Ordner gibt es nicht", "This folder does not exist", .{});
+        defer found.deinit(self.gpa);
+        if (found.names.len == 0) return self.say(true, "Nichts, was so anfängt", "Nothing starts like that", .{});
+        const dir_copy = self.gpa.dupe(u8, shown_dir) catch return;
+        defer self.gpa.free(dir_copy);
+        p.input.clearRetainingCapacity();
+        p.input.appendSlice(self.gpa, pre) catch return;
+        p.input.appendSlice(self.gpa, dir_copy) catch return;
+        p.input.appendSlice(self.gpa, found.common) catch return;
+    }
+
+    fn executeVimEx(self: *App, raw: []const u8) void {
+        const trimmed = std.mem.trim(u8, raw, " \t");
+        if (trimmed.len == 0) return;
+
+        // Line jump: `:42`, `:$`, `:0`
+        if (std.mem.eql(u8, trimmed, "$")) {
+            const last = self.d.ed.buf.lineCount() - 1;
+            self.d.ed.setCursor(.{ .line = last, .col = text.indentLen(self.d.ed.buf.line(last)) }, false);
+            self.d.follow = true;
+            self.triggerFlash(last);
+            return;
+        }
+        if (std.fmt.parseInt(usize, trimmed, 10)) |num| {
+            const target = if (num == 0) 0 else @min(num - 1, self.d.ed.buf.lineCount() - 1);
+            self.d.ed.setCursor(.{ .line = target, .col = text.indentLen(self.d.ed.buf.line(target)) }, false);
+            self.d.follow = true;
+            self.triggerFlash(target);
+            return;
+        } else |_| {}
+
+        const sp = std.mem.indexOfAny(u8, trimmed, " \t");
+        const verb = if (sp) |i| trimmed[0..i] else trimmed;
+        const arg = if (sp) |i| std.mem.trim(u8, trimmed[i + 1 ..], " \t") else "";
+
+        if (std.mem.eql(u8, verb, "w") or std.mem.eql(u8, verb, "write")) {
+            if (arg.len == 0) {
+                if (self.locked()) return;
+                self.save(.{});
+            } else {
+                if (self.locked()) return;
+                const typed = self.expandHome(self.frame.allocator(), arg);
+                const resolved = resolvePath(self.gpa, self.io, typed) catch
+                    return self.say(true, "Ungültiger Pfad", "Invalid path", .{});
+                for (self.docs.items) |doc| {
+                    const other = doc.path orelse continue;
+                    if (doc != self.d and samePath(self.io, other, resolved)) {
+                        self.gpa.free(resolved);
+                        return self.say(true, "Diese Datei ist schon in einem anderen Tab offen", "This file is already open in another tab", .{});
+                    }
+                }
+                const same = if (self.d.path) |old| samePath(self.io, old, resolved) else false;
+                if (same) {
+                    self.gpa.free(resolved);
+                    return self.save(.{ .overwrite = true });
+                }
+                if (Io.Dir.cwd().access(self.io, resolved, .{})) |_| {
+                    self.openPrompt(.confirm_replace_file, "");
+                    self.pending_save_as = resolved;
+                    return;
+                } else |_| {}
+                self.saveAs(resolved);
+            }
+            return;
+        }
+        if (std.mem.eql(u8, verb, "q") or std.mem.eql(u8, verb, "quit")) {
+            if (self.split_on) {
+                self.toggleSplit();
+                return;
+            }
+            if (self.d.ed.isModified()) {
+                return self.say(true, "Ungespeicherte Änderungen (:wq speichert, :q! verwirft)", "Unsaved changes (:wq saves, :q! discards)", .{});
+            }
+            if (self.docs.items.len > 1) {
+                self.closeCurrent();
+            } else {
+                self.requestQuit();
+            }
+            return;
+        }
+        if (std.mem.eql(u8, verb, "q!") or std.mem.eql(u8, verb, "quit!")) {
+            return self.vimForceQuit(false);
+        }
+        if (std.mem.eql(u8, verb, "qa") or std.mem.eql(u8, verb, "qall")) {
+            return self.requestQuit();
+        }
+        if (std.mem.eql(u8, verb, "qa!") or std.mem.eql(u8, verb, "qall!")) {
+            return self.vimForceQuit(true);
+        }
+        if (std.mem.eql(u8, verb, "wq") or std.mem.eql(u8, verb, "wq!")) {
+            return self.vimSaveAndQuit(false);
+        }
+        if (std.mem.eql(u8, verb, "x") or std.mem.eql(u8, verb, "xit")) {
+            return self.vimSaveAndQuit(true);
+        }
+        if (std.mem.eql(u8, verb, "wqa") or std.mem.eql(u8, verb, "xa")) {
+            const start_idx = self.cur;
+            for (self.docs.items, 0..) |doc, i| {
+                if (!doc.ed.isModified()) continue;
+                self.switchTo(i);
+                if (self.locked()) return;
+                self.save(.{});
+                if (!self.save_ok) return;
+            }
+            self.switchTo(@min(start_idx, self.docs.items.len - 1));
+            self.requestQuit();
+            return;
+        }
+        if (std.mem.eql(u8, verb, "e") or std.mem.eql(u8, verb, "edit")) {
+            if (arg.len == 0) {
+                if (self.d.ed.isModified()) {
+                    return self.say(true, "Ungespeicherte Änderungen (:e! lädt trotzdem neu)", "Unsaved changes (:e! reloads anyway)", .{});
+                }
+                if (self.d.path != null) self.loadOverMine();
+                return;
+            }
+            const typed = self.expandHome(self.frame.allocator(), arg);
+            const resolved = resolvePath(self.gpa, self.io, typed) catch
+                return self.say(true, "Ungültiger Pfad", "Invalid path", .{});
+            self.openPath(resolved, true);
+            return;
+        }
+        if (std.mem.eql(u8, verb, "e!") or std.mem.eql(u8, verb, "edit!")) {
+            if (self.d.path != null) self.loadOverMine();
+            return;
+        }
+        if (std.mem.eql(u8, verb, "bn") or std.mem.eql(u8, verb, "bnext") or std.mem.eql(u8, verb, "tabn")) {
+            return self.cycleTab(1);
+        }
+        if (std.mem.eql(u8, verb, "bp") or std.mem.eql(u8, verb, "bprev") or std.mem.eql(u8, verb, "tabp")) {
+            return self.cycleTab(-1);
+        }
+        if (std.mem.eql(u8, verb, "bd") or std.mem.eql(u8, verb, "bdelete")) {
+            return self.requestClose();
+        }
+        if (std.mem.eql(u8, verb, "bd!") or std.mem.eql(u8, verb, "bdelete!")) {
+            return self.closeCurrent();
+        }
+        if (std.mem.eql(u8, verb, "tabnew") or std.mem.eql(u8, verb, "enew")) {
+            return self.newTab();
+        }
+        if (std.mem.eql(u8, verb, "vs") or std.mem.eql(u8, verb, "vsplit")) {
+            return self.toggleSplit();
+        }
+        if (std.mem.eql(u8, verb, "noh") or std.mem.eql(u8, verb, "nohlsearch")) {
+            self.show_hits = false;
+            return;
+        }
+        if (std.mem.eql(u8, verb, "h") or std.mem.eql(u8, verb, "help")) {
+            return self.openHelp();
+        }
+        if (std.mem.eql(u8, verb, "menu")) {
+            return self.openMenu();
+        }
+        if (std.mem.eql(u8, verb, "set")) {
+            if (std.mem.eql(u8, arg, "wrap")) {
+                self.cfg.wrap = true;
+                self.d.left_col = 0;
+                return self.say(false, "Zeilenumbruch eingeschaltet", "Soft wrap on", .{});
+            }
+            if (std.mem.eql(u8, arg, "nowrap")) {
+                self.cfg.wrap = false;
+                return self.say(false, "Zeilenumbruch ausgeschaltet", "Soft wrap off", .{});
+            }
+            if (std.mem.eql(u8, arg, "wrap!")) {
+                return self.runCommand(.wrap);
+            }
+        }
+        self.say(true, "Unbekannter Vim-Befehl: :{s}", "Unknown Vim command: :{s}", .{trimmed});
     }
 
     // ───────────── Mouse ─────────────
@@ -4234,16 +4645,25 @@ pub const App = struct {
                 }
                 self.msg_len = 0;
                 self.d.follow = true;
+                if (self.cfg.vim_mode and self.vim.mode != .insert) {
+                    self.vim.enterFromEditorSelection(ed);
+                }
             },
             .drag => {
                 if (!self.dragging) return;
                 ed.setCursor(self.posAt(m.col, m.row), true);
                 self.d.follow = true;
+                if (self.cfg.vim_mode and self.vim.mode != .insert) {
+                    self.vim.enterFromEditorSelection(ed);
+                }
             },
             .release => {
                 // Mouse released: copy the fresh selection right away.
                 if (self.dragging) self.copyPrimary();
                 self.dragging = false;
+                if (self.cfg.vim_mode and self.vim.mode != .insert) {
+                    self.vim.enterFromEditorSelection(ed);
+                }
             },
             .motion => {},
         }

@@ -138,6 +138,7 @@ fn scrollToCursor(self: *App) void {
 
 fn showStartScreen(self: *const App, avail_w: usize) bool {
     return self.cfg.start_screen and
+        !(self.cfg.vim_mode and self.vim.mode != .normal) and
         self.docs.items.len == 1 and
         self.d.pristine() and
         self.text_h >= 10 and
@@ -157,7 +158,7 @@ fn drawStartScreen(self: *App, tw: vaxis.Window, arena: Allocator) bool {
     const Shortcut = struct { key: []const u8, desc: []const u8 };
     const shortcuts = [_]Shortcut{
         .{ .key = self.cfg.keyLabel(.help), .desc = ui(self, "Hilfe: alles kurz erklärt", "Help: everything explained") },
-        .{ .key = if (self.cfg.esc_menu) "Esc" else self.cfg.keyLabel(.menu), .desc = ui(self, "Hauptmenü", "Main menu") },
+        .{ .key = if (self.cfg.esc_menu and !self.cfg.vim_mode) "Esc" else self.cfg.keyLabel(.menu), .desc = ui(self, "Hauptmenü", "Main menu") },
         .{ .key = self.cfg.keyLabel(.open), .desc = ui(self, "Datei suchen & öffnen", "Find & open a file") },
         .{ .key = self.cfg.keyLabel(.palette), .desc = ui(self, "Befehlspalette", "Command palette") },
         .{ .key = self.cfg.keyLabel(.tree), .desc = ui(self, "Dateibaum ein/aus", "File tree on/off") },
@@ -196,7 +197,11 @@ fn drawStartScreen(self: *App, tw: vaxis.Window, arena: Allocator) bool {
             }
             const foot_row: u16 = start_row + @as(u16, @intCast(list.len));
             if (foot_row < w.height) {
-                centerText(w, foot_row, if (app.lang == .en) "Just start typing for a new file" else "Tippe einfach los für eine neue Datei", .{ .dim = true });
+                const foot_msg = if (app.cfg.vim_mode)
+                    (if (app.lang == .en) "Press i to start typing a new file" else "Drück i, um für eine neue Datei loszutippen")
+                else
+                    (if (app.lang == .en) "Just start typing for a new file" else "Tippe einfach los für eine neue Datei");
+                centerText(w, foot_row, foot_msg, .{ .dim = true });
             }
         }
     }.f;
@@ -339,7 +344,7 @@ pub fn draw(self: *App) void {
     clampTopSeg(self);
 
     self.syncSyntax(self.d.top_line + self.text_h, arena);
-    const sel = ed.selection();
+    const sel = if (self.cfg.vim_mode) self.vim.visualRange(ed) else ed.selection();
     var cursor_xy: ?CursorXY = null;
     var now_logo = false;
 
@@ -653,7 +658,13 @@ pub fn draw(self: *App) void {
             if (cursor_xy) |c| drawCompletion(self, tw, arena, c);
         }
         if (cursor_xy) |c| {
-            tw.setCursorShape(.beam);
+            const shape: vaxis.Cell.CursorShape = if (!self.cfg.vim_mode or self.vim.mode == .insert)
+                .beam
+            else if (self.vim.hasPendingOp())
+                .underline
+            else
+                .block;
+            tw.setCursorShape(shape);
             tw.showCursor(c.x, c.y);
         }
     }
@@ -1652,6 +1663,11 @@ fn currentHints(self: *App, arena: Allocator) []const Hint {
                 .{ .key = "↓↑", .label = .{ .de = "Treffer ansehen", .en = "Browse matches" } },
                 .{ .key = "Esc", .label = .{ .de = "Abbrechen", .en = "Cancel" } },
             },
+            .vim_cmd => &.{
+                .{ .key = "Enter", .label = .{ .de = "Ausführen", .en = "Run" } },
+                .{ .key = "Tab", .label = .{ .de = "Pfad ergänzen", .en = "Complete path" } },
+                .{ .key = "Esc", .label = .{ .de = "Abbrechen", .en = "Cancel" } },
+            },
             .goto_line, .tree_new_file, .tree_new_dir, .tree_rename, .replace_with => &.{
                 .{ .key = "Enter", .label = .{ .de = "Bestätigen", .en = "Confirm" } },
                 .{ .key = "Esc", .label = .{ .de = "Abbrechen", .en = "Cancel" } },
@@ -1660,6 +1676,27 @@ fn currentHints(self: *App, arena: Allocator) []const Hint {
             // Prompts name their own keys.
             else => &.{},
         };
+    }
+    if (self.focus == .text and self.cfg.vim_mode) {
+        if (self.vim.mode == .visual or self.vim.mode == .visual_line) {
+            addHint(&list, arena, "d", .{ .de = "Ausschneiden", .en = "Cut" });
+            addHint(&list, arena, "y", .{ .de = "Kopieren", .en = "Copy" });
+            addHint(&list, arena, "c", .{ .de = "Ändern", .en = "Change" });
+            addHint(&list, arena, ">/<", .{ .de = "Ein-/Ausrücken", .en = "Indent" });
+            addHint(&list, arena, "gc", .{ .de = "Kommentar", .en = "Comment" });
+            addHint(&list, arena, "Esc", .{ .de = "Normal", .en = "Normal" });
+            return list.items;
+        }
+        if (self.vim.mode == .normal) {
+            addHint(&list, arena, "i", .{ .de = "Tippen", .en = "Insert" });
+            addHint(&list, arena, "v/V", .{ .de = "Markieren", .en = "Visual" });
+            addHint(&list, arena, "dd/yy/p", .{ .de = "Zeile", .en = "Line" });
+            addHint(&list, arena, "u/^R", .{ .de = "Undo/Redo", .en = "Undo/Redo" });
+            addHint(&list, arena, "/", .{ .de = "Suchen", .en = "Find" });
+            addHint(&list, arena, ":wq", .{ .de = "Speichern & raus", .en = "Save & quit" });
+            addCmdHint(self, &list, arena, .menu, .{ .de = "Menü", .en = "Menu" });
+            return list.items;
+        }
     }
     if (self.focus == .text and self.d.ed.selection() != null) {
         addCmdHint(self, &list, arena, .copy, .{ .de = "Kopieren", .en = "Copy" });
@@ -1687,6 +1724,9 @@ fn currentHints(self: *App, arena: Allocator) []const Hint {
         addCmdHint(self, &base, arena, .tree, .{ .de = "Baum weg", .en = "Hide tree" });
         addCmdHint(self, &base, arena, .tree_refresh, .{ .de = "Neu lesen", .en = "Reload" });
     } else {
+        if (self.cfg.vim_mode and self.vim.mode == .insert) {
+            addHint(&base, arena, "Esc", .{ .de = "Normal", .en = "Normal" });
+        }
         addCmdHint(self, &base, arena, .save, .{ .de = "Speichern", .en = "Save" });
         addCmdHint(self, &base, arena, .quit, .{ .de = "Beenden", .en = "Quit" });
         addCmdHint(self, &base, arena, .palette, .{ .de = "Befehle", .en = "Commands" });
@@ -1777,10 +1817,11 @@ fn drawStatus(self: *App, win: vaxis.Window, arena: Allocator) void {
             .confirm_replace_file => fmtL(self, arena, " {s} gibt es schon. Ersetzen?  [J]a  [N]ein ", " {s} already exists. Replace it?  [Y]es  [N]o ", .{text.cleanName(arena, std.fs.path.basename(self.pending_save_as orelse ""))}),
             .replace_find => ui(self, " Ersetzen – suche: ", " Replace – find: "),
             .replace_with => fmtL(self, arena, " „{s}“ ersetzen durch: ", " Replace \"{s}\" with: ", .{self.replace_needle.items}),
+            .vim_cmd => " :",
             .confirm_each => ui(self, " Diese Stelle ersetzen?  [J]a  [N]ein  [A]lle  Esc: aufhören ", " Replace this one?  [Y]es  [N]o  [A]ll  Esc: stop "),
         };
         const is_question = switch (p.kind) {
-            .search, .save_as, .open, .goto_line, .tree_new_file, .tree_new_dir, .tree_rename, .replace_find, .replace_with => false,
+            .search, .save_as, .open, .goto_line, .tree_new_file, .tree_new_dir, .tree_rename, .replace_find, .replace_with, .vim_cmd => false,
             else => true,
         };
         put(win, &x, y, label, .{ .fg = if (is_question) self.warnColor() else self.accentColor(), .bold = true });
@@ -1810,6 +1851,22 @@ fn drawStatus(self: *App, win: vaxis.Window, arena: Allocator) void {
         .forge => if (self.cfg.symbols) " \u{f089b} FORGE" else " FORGE",
     };
     put(win, &x, y, gear_label, .{ .fg = self.accentColor(), .bold = true });
+    if (self.cfg.vim_mode) {
+        put(win, &x, y, " ", .{});
+        const mode_text: []const u8, const mode_fg: vaxis.Color = switch (self.vim.mode) {
+            .normal => .{ " NORMAL ", self.accentColor() },
+            .insert => .{ " INSERT ", self.pinkColor() },
+            .visual => .{ " VISUAL ", self.warnColor() },
+            .visual_line => .{ " V-LINE ", self.warnColor() },
+        };
+        put(win, &x, y, mode_text, .{ .fg = mode_fg, .reverse = true, .bold = true });
+        var pbuf: [16]u8 = undefined;
+        const pend = self.vim.pendingLabel(&pbuf);
+        if (pend.len > 0) {
+            put(win, &x, y, " ", .{});
+            put(win, &x, y, pend, .{ .dim = true });
+        }
+    }
     put(win, &x, y, "  ", .{});
     put(win, &x, y, text.cleanName(arena, self.fileName()), .{ .bold = true });
     if (ed.isModified()) put(win, &x, y, " ●", .{ .fg = self.warnColor() });

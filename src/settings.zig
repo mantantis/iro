@@ -122,6 +122,10 @@ const fixed = [_]Item{
         .de = "„automatisch“ schaut pro Datei, was sie schon benutzt. ←/→ schaltet durch.",
         .en = "\"auto\" looks at what each file already uses. ←/→ cycles through.",
     } },
+    .{ .kind = .toggle, .lua = "vim_mode", .label = .{ .de = "Vim-Modus", .en = "Vim mode" }, .say = .{
+        .de = "Normal-, Insert- und Visual-Modus mit hjkl, v/V, dd/yy/p, >>/<<, / und :wq. Hauptmenü bleibt auf F10.",
+        .en = "Normal, Insert and Visual modes with hjkl, v/V, dd/yy/p, >>/<<, / and :wq. Main menu stays on F10.",
+    } },
     .{ .kind = .header, .label = .{ .de = "Tasten", .en = "Keys" } },
 };
 
@@ -609,4 +613,19 @@ test "mouse wheel scrolls the settings list instead of snapping back" {
     // A selection that stays in view is left alone.
     const v = scroll(first(), 0, 0, list_h);
     try std.testing.expectEqual(first(), v.sel);
+}
+
+test "vim_mode setting loads in English and German and round-trips through gewaehlt.lua" {
+    const gpa = std.testing.allocator;
+    var c: Chosen = .{};
+    defer c.deinit(gpa);
+    try c.set(gpa, "vim_modus", "true");
+    const txt = try c.render(gpa, .en);
+    defer gpa.free(txt);
+    try std.testing.expect(std.mem.indexOf(u8, txt, "vim_mode = true") != null);
+
+    var cfg = try config.Config.loadFromSlice(gpa, "vim_modus = true");
+    defer cfg.deinit(gpa);
+    try std.testing.expect(cfg.err_msg == null);
+    try std.testing.expect(cfg.vim_mode);
 }
