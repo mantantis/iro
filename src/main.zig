@@ -159,6 +159,8 @@ pub const Doc = struct {
     /// Should the view follow the cursor? Not while scrolling with the mouse
     /// wheel.
     follow: bool = true,
+    /// Opened at a line from the command line: light it up once on show.
+    start_flash: bool = false,
 
     /// Language for syntax colours. `null`: no colours.
     lang: ?*const syntax.Lang = null,
@@ -1497,6 +1499,7 @@ pub const App = struct {
         self.minimap_drag = false;
         self.flash_frames = 0;
         self.flash_line = null;
+        self.flashStartTarget();
         self.closeComp();
         self.last_click = null;
         self.closePrompt();
@@ -1510,6 +1513,14 @@ pub const App = struct {
         const outside = self.checkOutside(self.d);
         if (outside != .none) self.sayOutside(outside, self.d) else self.sayForeign();
         self.updateTitle();
+    }
+
+    /// A tab opened at a command-line line lights that line up the first time
+    /// it is shown, once the terminal colors are known.
+    fn flashStartTarget(self: *App) void {
+        if (!self.d.start_flash or self.term_bg == null) return;
+        self.d.start_flash = false;
+        self.triggerFlash(self.d.ed.cursor.line);
     }
 
     fn switchTo(self: *App, index: usize) void {
@@ -4676,6 +4687,24 @@ pub const App = struct {
 /// (the same as files opened with Ctrl+O or from the tree). Only a path with
 /// ".." is resolved for real, because to the kernel "link/../x" is a
 /// different file than it looks like on paper.
+/// A file named on the command line, with the position to start at.
+const FileArg = struct {
+    name: []const u8,
+    target: ?iro.cli.Target = null,
+    /// Given after `--`: never read as `file:42`.
+    literal: bool = false,
+};
+
+/// Puts the cursor of a freshly opened file at a command-line position. Lines
+/// and columns past the end land on the last line or at the end of the line.
+fn moveToTarget(doc: *Doc, t: iro.cli.Target) void {
+    const buf = &doc.ed.buf;
+    const line = @min(t.line - 1, buf.lineCount() - 1);
+    doc.ed.setCursor(.{ .line = line, .col = iro.cli.byteCol(buf.line(line), t.col) }, false);
+    doc.follow = true;
+    doc.start_flash = true;
+}
+
 fn resolvePath(gpa: Allocator, io: Io, arg: []const u8) ![]u8 {
     const cwd = Io.Dir.cwd();
     var buf: [Io.Dir.max_path_bytes]u8 = undefined;
@@ -4743,7 +4772,9 @@ fn armSwapTimer(app: *App, timers: *Io.Group, loop: *Loop, io: Io) void {
 const usage_de =
     \\iro (色 · Instant · Riced · Operator) – Terminal-Editor von Mausmann
     \\
-    \\Aufruf:  iro [DATEI ...] [ORDNER]
+    \\Aufruf:  iro [+ZEILE[,SPALTE]] [DATEI ...] [ORDNER]
+    \\         iro DATEI:ZEILE[:SPALTE]   (so, wie Compiler Fehler melden)
+    \\         iro -- DATEI               (danach nur noch Dateinamen)
     \\
     \\  Strg+S  speichern          Strg+Z  rückgängig
     \\  Strg+Q  beenden            Strg+Y  wiederholen
@@ -4791,7 +4822,9 @@ const usage_de =
 const usage_en =
     \\iro (色 · Instant · Riced · Operator) – terminal editor by Mausmann
     \\
-    \\Usage:  iro [FILE ...] [FOLDER]
+    \\Usage:  iro [+LINE[,COLUMN]] [FILE ...] [FOLDER]
+    \\        iro FILE:LINE[:COLUMN]   (the way compilers report errors)
+    \\        iro -- FILE              (only file names after this)
     \\
     \\  Ctrl+S  save               Ctrl+Z  undo
     \\  Ctrl+Q  quit               Ctrl+Y  redo
@@ -4894,11 +4927,21 @@ pub fn main(init: std.process.Init) !void {
     const args = try init.minimal.args.toSlice(init.arena.allocator());
     const env = init.environ_map;
     const sys_lang = iro.lang.fromLocale(env.get("LC_ALL"), env.get("LC_MESSAGES"), env.get("LANG"));
-    var file_args: std.ArrayList([]const u8) = .empty;
+    var file_args: std.ArrayList(FileArg) = .empty;
     defer file_args.deinit(gpa);
     var cli_gear: ?config.Gear = null;
+    // `+LINE[,COLUMN]` applies to the next file, as in nano and vim.
+    var pending_target: ?iro.cli.Target = null;
+    // After `--`, every argument is a file name, even `+42` or `--help`.
+    var names_only = false;
     for (args[1..]) |a| {
-        if (std.mem.eql(u8, a, "--version")) {
+        if (names_only) {
+            try file_args.append(gpa, .{ .name = a, .literal = true });
+        } else if (std.mem.eql(u8, a, "--")) {
+            names_only = true;
+        } else if (iro.cli.parsePlus(a)) |t| {
+            pending_target = t;
+        } else if (std.mem.eql(u8, a, "--version")) {
             std.debug.print("iro {s} (色 · Instant · Riced · Operator) — {s} Mausmann (GPL-3.0-or-later)\n", .{ version, if (sys_lang == .en) "by" else "von" });
             return;
         } else if (std.mem.eql(u8, a, "--search-probe")) {
@@ -4915,7 +4958,10 @@ pub fn main(init: std.process.Init) !void {
         } else if (std.mem.eql(u8, a, "--help") or std.mem.eql(u8, a, "-h")) {
             std.debug.print("{s}", .{if (sys_lang == .en) usage_en else usage_de});
             return;
-        } else try file_args.append(gpa, a);
+        } else {
+            try file_args.append(gpa, .{ .name = a, .target = pending_target });
+            pending_target = null;
+        }
     }
 
     // Load files before switching the terminal over, so error messages land
@@ -4923,18 +4969,33 @@ pub fn main(init: std.process.Init) !void {
     var docs: std.ArrayList(*Doc) = .empty;
     var first_is_new = false;
     var start_dir: ?[]u8 = null;
-    for (file_args.items) |arg| {
+    for (file_args.items) |file_arg| {
+        var arg = file_arg.name;
+        var target = file_arg.target;
+        // `file:42:7` is a position only if no file of exactly that name
+        // exists but the shorter name does. A new file never gets split.
+        if (!file_arg.literal) if (iro.cli.splitLocation(arg)) |loc| {
+            const cwd = Io.Dir.cwd();
+            const whole_exists = if (cwd.access(io, arg, .{})) |_| true else |_| false;
+            if (!whole_exists) if (cwd.access(io, loc.path, .{})) |_| {
+                arg = loc.path;
+                target = loc.target;
+            } else |_| {};
+        };
         const path = try resolvePath(gpa, io, arg);
-        var twice = false;
+        var twice: ?*Doc = null;
         for (docs.items) |doc| {
-            if (samePath(io, doc.path.?, path)) twice = true;
+            if (samePath(io, doc.path.?, path)) twice = doc;
         }
-        if (twice) {
+        if (twice) |doc| {
             gpa.free(path);
+            if (target) |t| moveToTarget(doc, t);
             continue;
         }
         if (fileio.load(gpa, io, Io.Dir.cwd(), path)) |loaded| {
-            try docs.append(gpa, try Doc.create(gpa, Editor.fromBuffer(gpa, loaded.buf), loaded.meta, path));
+            const doc = try Doc.create(gpa, Editor.fromBuffer(gpa, loaded.buf), loaded.meta, path);
+            try docs.append(gpa, doc);
+            if (target) |t| moveToTarget(doc, t);
         } else |err| switch (err) {
             error.FileNotFound => {
                 if (docs.items.len == 0) first_is_new = true;
@@ -5049,6 +5110,7 @@ pub fn main(init: std.process.Init) !void {
     try writer.flush();
     try vx.queryTerminal(writer, .fromSeconds(1));
     app.queryColors();
+    app.flashStartTarget();
     if (vx.caps.kitty_graphics) {
         app.logo_img = vx.loadImage(gpa, writer, .{ .mem = logo_png }) catch null;
     }

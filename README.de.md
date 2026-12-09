@@ -177,6 +177,11 @@ Für System-Configs mit Root-Rechten am besten `SUDO_EDITOR=iro sudoedit /etc/fs
 statt `sudo iro` nutzen — deine Config und dein Theme bleiben aktiv, und iro
 läuft nie als root.
 
+iro taugt als `$EDITOR` für andere Programme: `iro +42 datei` und `iro +42,7 datei`
+öffnen an einer Zeile (und Spalte), wie bei nano und vim, also landet `less`
+(Taste `v`) genau dort. `iro src/main.zig:42:7` nimmt eine Fundstelle direkt
+aus einer Compiler- oder `rg`-Meldung.
+
 ## Tasten
 
 | Taste | Wirkung |

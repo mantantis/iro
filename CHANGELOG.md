@@ -7,6 +7,7 @@ All notable changes to iro are documented here. The format follows
 ## [Unreleased]
 
 ### Added
+- Open a file at a line from the command line: `iro +42 file` and `iro +42,7 file` (as in nano and vim, used by `less` and other tools calling `$EDITOR`), and `iro file:42:7` for locations from compiler or `rg` output. A file whose name really ends in `:42` still opens as is, and `--` ends option parsing. Previously `+42` was opened as a new file of that name.
 - Optional Vim modal editing mode (`vim_mode = true` in `init.lua`, on the settings page or in the command palette): Normal, Insert and Visual (`v`/`V`) modes with `hjkl`, word/line/file motions, counts, `dd`/`yy`/`cc`/`p`, `>>`/`<<`, text objects (`ciw`, `di"`, `ci(`), `/` search and `:w`/`:q`/`:wq` commands.
 - Custom color schemes can now be defined via `themes = { my_theme = { base = "mohawk", accent = "#00FFAA", … } }` in `init.lua` and cycled directly on the settings page.
 - Health check (`iro --health` and "Health check" in the command palette): reports `init.lua` status, terminal mode, optional helpers (`git`, `wl-paste`, `gio`, `zoxide`) and Config Guard validators.

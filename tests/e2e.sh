@@ -951,5 +951,41 @@ lit ':wq'; keys Enter; sleep 0.4
 ok ":wq saves and exits" '[ "$(t display -p "#{pane_current_command}")" = "sleep" ] && grep -q "third DONE" "$E/vim.txt" && grep -q "    second \"NEW\" line" "$E/vim.txt"'
 rm -f "$XDG_CONFIG_HOME/iro/init.lua" "$XDG_CONFIG_HOME/iro/gewaehlt.lua"
 
+echo "Start position from the command line"
+# Relative names are resolved in $E, the way a shell user would type them.
+startin() { t kill-server 2>/dev/null; sleep 0.4; t new-session -d -x 90 -y 10 -c "$E" "env XDG_STATE_HOME='$XDG_STATE_HOME' XDG_CONFIG_HOME='$XDG_CONFIG_HOME' '$IRO' $1; sleep 60"; sleep 2.2; }
+seq -f 'zeile %g äöü' 1 50 > "$E/pos.txt"
+printf 'echte Datei mit Doppelpunkt\n' > "$E/odd:7"
+startin "+30 pos.txt"
+ok "+LINE opens at that line" 'screen | tail -1 | grep -q "Zeile 30, Spalte 1" && screen | grep -q "zeile 30 äöü"'
+ok "+LINE is no file name" '! screen | grep -qF "+30"'
+keys C-q; sleep 0.3
+startin "+30,10 pos.txt"
+ok "+LINE,COLUMN counts characters" 'screen | tail -1 | grep -q "Zeile 30, Spalte 10"'
+keys C-q; sleep 0.3
+startin "pos.txt:12:4:"
+ok "file:LINE:COLUMN: from an error message" 'screen | tail -1 | grep -q "Zeile 12, Spalte 4" && screen | tail -1 | grep -q "pos.txt" && ! screen | tail -1 | grep -qF "pos.txt:"'
+keys C-q; sleep 0.3
+startin "+999,999 pos.txt"
+ok "Position past the end lands on the last line" 'screen | tail -1 | grep -q "Zeile 50, Spalte 13"'
+keys C-q; sleep 0.3
+startin "odd:7"
+ok "A file really named file:7 wins" 'screen | grep -q "echte Datei mit Doppelpunkt" && screen | tail -1 | grep -q "Zeile 1, Spalte 1"'
+keys C-q; sleep 0.3
+startin "nirgendwo.txt:5"
+ok "A new file keeps its whole name" 'screen | tail -1 | grep -qF "nirgendwo.txt:5"'
+keys C-q; sleep 0.3
+startin "-- +5"
+ok "After -- a plus name is a file" 'screen | tail -1 | grep -qF "+5"'
+keys C-q; sleep 0.3
+cp "$E/pos.txt" "$E/pos2.txt"
+startin "+7 pos.txt odd:7 +3 pos2.txt"
+ok "+LINE applies to the next file" 'screen | tail -1 | grep -q "Zeile 7, Spalte 1"'
+keys C-PageDown
+ok "+LINE applies to the next file only" 'screen | tail -1 | grep -q "Zeile 1, Spalte 1" && screen | grep -q "echte Datei"'
+keys C-PageDown
+ok "Each file gets its own +LINE" 'screen | tail -1 | grep -q "Zeile 3, Spalte 1"'
+keys C-q; sleep 0.3
+
 echo
 if [ "$fails" -eq 0 ]; then echo "All checks passed."; else echo "$fails check(s) failed."; exit 1; fi
