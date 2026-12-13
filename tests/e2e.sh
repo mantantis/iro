@@ -987,5 +987,30 @@ keys C-PageDown
 ok "Each file gets its own +LINE" 'screen | tail -1 | grep -q "Zeile 3, Spalte 1"'
 keys C-q; sleep 0.3
 
+echo "Text piped in (iro -)"
+# $1: what to pipe in, $2: the arguments for iro.
+startpipe() { t kill-server 2>/dev/null; sleep 0.4; t new-session -d -x 90 -y 10 -c "$E" "$1 | env XDG_STATE_HOME='$XDG_STATE_HOME' XDG_CONFIG_HOME='$XDG_CONFIG_HOME' '$IRO' $2; sleep 60"; sleep 2.2; }
+ram_swaps()  { ls "$XDG_RUNTIME_DIR"/iro/swap/unbenannt-*.swap 2>/dev/null; }
+disk_swaps() { ls "$XDG_STATE_HOME"/iro/swap/unbenannt-*.swap 2>/dev/null; }
+startpipe "cat pos.txt" "-"
+ok "Piped text opens as an unsaved, unnamed tab" 'screen | sed -n 1p | grep -q "^  1 zeile 1 äöü" && screen | tail -1 | grep -q "unbenannt ●"'
+sleep 4.5
+ok "Its backup stays in RAM, owner-only" '[ -n "$(ram_swaps)" ] && [ -z "$(disk_swaps)" ] && [ "$(stat -c %a $(ram_swaps))" = "600" ]'
+pkill -9 -P "$(t list-panes -F '#{pane_pid}')" -x iro; sleep 0.3
+startin ""
+ok "Piped text is back after a crash" 'screen | sed -n 1p | grep -q "^  1 zeile 1 äöü" && screen | tail -1 | grep -q "unbenannt ●"'
+ok "And is backed up in RAM again" '[ -n "$(ram_swaps)" ] && [ -z "$(disk_swaps)" ]'
+keys C-q
+ok "Quitting asks first" 'screen | tail -1 | grep -qF "[V]erwerfen"'
+keys v; sleep 0.4
+ok "Discard removes the RAM backup" '[ -z "$(ram_swaps)" ]'
+startpipe "cat pos.txt" "+30 -"
+ok "+LINE applies to piped text" 'screen | tail -1 | grep -q "Zeile 30, Spalte 1"'
+keys C-q; sleep 0.2; keys v; sleep 0.3
+startpipe "printf 'bin\\377\\376'" "-"
+ok "Non-UTF-8 input is refused" 'screen | grep -q "kein Text in UTF-8"'
+startin "-"
+ok "Without a pipe, - explains itself" 'screen | grep -q "nichts zum Lesen"'
+
 echo
 if [ "$fails" -eq 0 ]; then echo "All checks passed."; else echo "$fails check(s) failed."; exit 1; fi

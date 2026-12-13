@@ -174,6 +174,9 @@ pub const Doc = struct {
     swapped_rev: u64 = 0,
     /// Random identifier for the backup while the file has no name.
     scratch_id: u64 = 0,
+    /// Back up to RAM only while unnamed: text piped in may be a secret
+    /// (`pass show | iro -`).
+    ram_backup: bool = false,
 
     /// The file as it is in the last git commit (`null`: not in git).
     git_raw: ?[]u8 = null,
@@ -1057,7 +1060,7 @@ pub const App = struct {
         // recovery file on disk. Theirs lives in RAM ($XDG_RUNTIME_DIR), which
         // survives a crash of iro but is gone after logout. Without such a
         // folder they get none.
-        const secret = if (self.d.path) |p| iro.history.isSecret(self.io, p) else false;
+        const secret = if (self.d.path) |p| iro.history.isSecret(self.io, p) else self.d.ram_backup;
         var dir_buf: [Io.Dir.max_path_bytes]u8 = undefined;
         const swap_dir = if (secret) self.runtimeSwapDir(&dir_buf) else self.statePath(&dir_buf, "swap");
         defer if (self.d.path != null) self.lockDoc(self.d);
@@ -1152,9 +1155,17 @@ pub const App = struct {
     /// At start, recovers unnamed files a previous iro had open when it crashed
     /// or vanished with its window.
     fn recoverScratch(self: *App) usize {
-        const gpa = self.gpa;
         var dir_buf: [Io.Dir.max_path_bytes]u8 = undefined;
-        const state_dir = self.statePath(&dir_buf, "swap") orelse return 0;
+        var count: usize = 0;
+        if (self.statePath(&dir_buf, "swap")) |dir| count += self.recoverScratchIn(dir, false);
+        if (self.runtimeSwapDir(&dir_buf)) |dir| count += self.recoverScratchIn(dir, true);
+        return count;
+    }
+
+    /// Recovers the unnamed files backed up in `state_dir`. Those found in RAM
+    /// are backed up there again.
+    fn recoverScratchIn(self: *App, state_dir: []const u8, in_ram: bool) usize {
+        const gpa = self.gpa;
         var dir = Io.Dir.cwd().openDir(self.io, state_dir, .{ .iterate = true }) catch return 0;
         defer dir.close(self.io);
 
@@ -1211,6 +1222,7 @@ pub const App = struct {
                 continue;
             };
             doc.recover_checked = true;
+            doc.ram_backup = in_ram;
             self.addDoc(doc) catch {
                 doc.destroy(gpa);
                 continue;
@@ -4693,6 +4705,8 @@ const FileArg = struct {
     target: ?iro.cli.Target = null,
     /// Given after `--`: never read as `file:42`.
     literal: bool = false,
+    /// `-`: the text comes from standard input.
+    stdin: bool = false,
 };
 
 /// Puts the cursor of a freshly opened file at a command-line position. Lines
@@ -4703,6 +4717,29 @@ fn moveToTarget(doc: *Doc, t: iro.cli.Target) void {
     doc.ed.setCursor(.{ .line = line, .col = iro.cli.byteCol(buf.line(line), t.col) }, false);
     doc.follow = true;
     doc.start_flash = true;
+}
+
+/// `iro -`: text piped in becomes an unnamed tab. It counts as unsaved, so
+/// quitting asks and a crash does not lose it.
+fn loadStdin(gpa: Allocator, io: Io, l: Lang) !*Doc {
+    const in = Io.File.stdin();
+    if (in.isTty(io) catch false) failL(l, "nichts zum Lesen für -. Beispiel: journalctl -b | iro -", "nothing piped in for -. Example: journalctl -b | iro -", .{});
+    const loaded = fileio.loadStream(gpa, io, in) catch |err| switch (err) {
+        error.NotUtf8 => failL(l, "Die Eingabe ist kein Text in UTF-8.", "The input is not UTF-8 text.", .{}),
+        error.FileTooBig => failL(l, "Die Eingabe ist größer als 256 MB.", "The input is larger than 256 MB.", .{}),
+        else => failL(l, "Die Eingabe lässt sich nicht lesen ({s}).", "The input cannot be read ({s}).", .{@errorName(err)}),
+    };
+    var ed = Editor.fromBuffer(gpa, loaded.buf);
+    const empty = ed.buf.lineCount() == 1 and ed.buf.line(0).len == 0;
+    if (!empty) ed.markUnsaved();
+    const doc = Doc.create(gpa, ed, loaded.meta, null) catch |err| {
+        ed.deinit();
+        return err;
+    };
+    doc.ram_backup = true;
+    // Back it up right away, not only after the first keystroke.
+    doc.swapped_rev = std.math.maxInt(u64);
+    return doc;
 }
 
 fn resolvePath(gpa: Allocator, io: Io, arg: []const u8) ![]u8 {
@@ -4775,6 +4812,7 @@ const usage_de =
     \\Aufruf:  iro [+ZEILE[,SPALTE]] [DATEI ...] [ORDNER]
     \\         iro DATEI:ZEILE[:SPALTE]   (so, wie Compiler Fehler melden)
     \\         iro -- DATEI               (danach nur noch Dateinamen)
+    \\         BEFEHL | iro -             (Text aus einer Pipe, ungespeichert)
     \\
     \\  Strg+S  speichern          Strg+Z  rückgängig
     \\  Strg+Q  beenden            Strg+Y  wiederholen
@@ -4825,6 +4863,7 @@ const usage_en =
     \\Usage:  iro [+LINE[,COLUMN]] [FILE ...] [FOLDER]
     \\        iro FILE:LINE[:COLUMN]   (the way compilers report errors)
     \\        iro -- FILE              (only file names after this)
+    \\        COMMAND | iro -          (text from a pipe, unsaved)
     \\
     \\  Ctrl+S  save               Ctrl+Z  undo
     \\  Ctrl+Q  quit               Ctrl+Y  redo
@@ -4939,6 +4978,9 @@ pub fn main(init: std.process.Init) !void {
             try file_args.append(gpa, .{ .name = a, .literal = true });
         } else if (std.mem.eql(u8, a, "--")) {
             names_only = true;
+        } else if (std.mem.eql(u8, a, "-")) {
+            try file_args.append(gpa, .{ .name = a, .target = pending_target, .stdin = true });
+            pending_target = null;
         } else if (iro.cli.parsePlus(a)) |t| {
             pending_target = t;
         } else if (std.mem.eql(u8, a, "--version")) {
@@ -4969,7 +5011,16 @@ pub fn main(init: std.process.Init) !void {
     var docs: std.ArrayList(*Doc) = .empty;
     var first_is_new = false;
     var start_dir: ?[]u8 = null;
+    var stdin_read = false;
     for (file_args.items) |file_arg| {
+        if (file_arg.stdin) {
+            // A second `-` finds nothing left to read.
+            if (stdin_read) continue;
+            stdin_read = true;
+            try docs.append(gpa, try loadStdin(gpa, io, sys_lang));
+            if (file_arg.target) |t| moveToTarget(docs.items[docs.items.len - 1], t);
+            continue;
+        }
         var arg = file_arg.name;
         var target = file_arg.target;
         // `file:42:7` is a position only if no file of exactly that name
@@ -5053,9 +5104,10 @@ pub fn main(init: std.process.Init) !void {
     // the first one, that's now.
     app.d = app.docs.items[0];
     // Unnamed files from a crashed session come back as tabs of their own.
-    const had_named = app.d.path != null;
+    // They take the place of an empty first tab, never of a file or piped text.
+    const keep_first = !app.d.pristine();
     const restored = app.recoverScratch();
-    if (had_named or restored == 0) {
+    if (keep_first or restored == 0) {
         app.cur = 0;
         app.activate(); // also asks about a backup of the first file
     }

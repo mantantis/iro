@@ -166,6 +166,8 @@ of `sudo iro` — your config and theme stay intact and iro never runs as root.
 iro works as `$EDITOR` for other tools: `iro +42 file` and `iro +42,7 file` open
 at a line (and column), like nano and vim, so `less` (key `v`) lands right there.
 `iro src/main.zig:42:7` takes a location straight from a compiler error or `rg` output.
+`journalctl -b | iro -` reads a pipe into an unnamed tab that counts as unsaved;
+its crash backup stays in RAM, in case the pipe carried a secret.
 
 ## Keys
 

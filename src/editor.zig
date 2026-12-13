@@ -114,6 +114,12 @@ pub const Editor = struct {
         return self.topId() != self.saved_id;
     }
 
+    /// Text that never came from a file (piped in) counts as unsaved until it
+    /// is saved, even with nothing typed and after undoing every change.
+    pub fn markUnsaved(self: *Editor) void {
+        self.saved_id = std.math.maxInt(u64);
+    }
+
     pub fn markSaved(self: *Editor) void {
         self.saved_id = self.topId();
         self.merge = .none;
@@ -1438,6 +1444,19 @@ test "typing and modified state" {
     _ = try ed.undo();
     try testing.expect(ed.isModified());
     _ = try ed.redo();
+    try testing.expect(!ed.isModified());
+}
+
+test "piped text stays unsaved, even after undoing every change" {
+    var ed = Editor.fromBuffer(testing.allocator, try Buffer.fromBytes(testing.allocator, "log"));
+    defer ed.deinit();
+    ed.markUnsaved();
+    try testing.expect(ed.isModified());
+    try ed.typeText("!");
+    _ = try ed.undo();
+    try expectContent(&ed, "log");
+    try testing.expect(ed.isModified());
+    ed.markSaved();
     try testing.expect(!ed.isModified());
 }
 

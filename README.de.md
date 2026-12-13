@@ -181,6 +181,9 @@ iro taugt als `$EDITOR` für andere Programme: `iro +42 datei` und `iro +42,7 da
 öffnen an einer Zeile (und Spalte), wie bei nano und vim, also landet `less`
 (Taste `v`) genau dort. `iro src/main.zig:42:7` nimmt eine Fundstelle direkt
 aus einer Compiler- oder `rg`-Meldung.
+`journalctl -b | iro -` liest eine Pipe in einen namenlosen Tab, der als
+ungespeichert gilt. Seine Absturzsicherung bleibt im RAM, falls die Pipe ein
+Geheimnis transportiert hat.
 
 ## Tasten
 

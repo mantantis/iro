@@ -126,6 +126,25 @@ pub fn load(gpa: Allocator, io: Io, dir: Io.Dir, path: []const u8) !Loaded {
     return loaded;
 }
 
+/// Reads text piped in (`iro -`) up to the end of the stream, under the same
+/// rules as a file: UTF-8 only and at most `max_file_size`. There is no file
+/// behind it, so `meta.disk` stays empty.
+pub fn loadStream(gpa: Allocator, io: Io, file: Io.File) !Loaded {
+    return loadStreamLimited(gpa, io, file, max_file_size);
+}
+
+fn loadStreamLimited(gpa: Allocator, io: Io, file: Io.File, limit: usize) !Loaded {
+    var rbuf: [64 * 1024]u8 = undefined;
+    var reader = file.readerStreaming(io, &rbuf);
+    const raw = reader.interface.allocRemaining(gpa, .limited(limit)) catch |err| switch (err) {
+        error.StreamTooLong => return error.FileTooBig,
+        error.ReadFailed => return reader.err orelse error.ReadFailed,
+        else => |e| return e,
+    };
+    defer gpa.free(raw);
+    return decode(gpa, raw);
+}
+
 /// Modification time and size of the file right now, `null` if it is gone.
 pub fn diskState(io: Io, dir: Io.Dir, path: []const u8) @FieldType(Meta, "disk") {
     const st = dir.statFile(io, path, .{}) catch return null;
@@ -588,6 +607,30 @@ test "Windows line endings are detected and hidden" {
 
 test "non-UTF-8 is rejected" {
     try testing.expectError(error.NotUtf8, decode(testing.allocator, "bin\xff\xfe\x00"));
+}
+
+test "piped text is read under the same rules as a file" {
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const io = testing.io;
+    try tmp.dir.writeFile(io, .{ .sub_path = "in.txt", .data = "eins\r\nzwei äöü\r\n" });
+    try tmp.dir.writeFile(io, .{ .sub_path = "bin", .data = "bin\xff\xfe\x00" });
+
+    const f = try tmp.dir.openFile(io, "in.txt", .{});
+    defer f.close(io);
+    var loaded = try loadStream(testing.allocator, io, f);
+    defer loaded.buf.deinit();
+    try testing.expectEqualStrings("zwei äöü", loaded.buf.line(1));
+    try testing.expectEqual(Eol.crlf, loaded.meta.eol);
+    try testing.expect(loaded.meta.disk == null);
+
+    const big = try tmp.dir.openFile(io, "in.txt", .{});
+    defer big.close(io);
+    try testing.expectError(error.FileTooBig, loadStreamLimited(testing.allocator, io, big, 8));
+
+    const b = try tmp.dir.openFile(io, "bin", .{});
+    defer b.close(io);
+    try testing.expectError(error.NotUtf8, loadStream(testing.allocator, io, b));
 }
 
 test "save and reload from disk" {
