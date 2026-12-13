@@ -6,6 +6,8 @@ All notable changes to iro are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-12-13
+
 ### Added
 - Read text from a pipe with `iro -` (`journalctl -b | iro -`). It opens as an unnamed tab that counts as unsaved, and `+LINE` works as with files. Its crash backup stays in RAM, as for secrets, since piped text may be one.
 - Open a file at a line from the command line: `iro +42 file` and `iro +42,7 file` (as in nano and vim, used by `less` and other tools calling `$EDITOR`), and `iro file:42:7` for locations from compiler or `rg` output. A file whose name really ends in `:42` still opens as is, and `--` ends option parsing. Previously `+42` was opened as a new file of that name.
@@ -71,5 +73,6 @@ First public release.
 - `init.lua` can no longer hang iro: metatables with `__gc` are refused, and a
   config that keeps catching the step limit with `pcall` is stopped.
 
-[Unreleased]: https://github.com/mantantis/iro/compare/v0.3.0...HEAD
+[Unreleased]: https://github.com/mantantis/iro/compare/v0.4.0...HEAD
+[0.4.0]: https://github.com/mantantis/iro/releases/tag/v0.4.0
 [0.3.0]: https://github.com/mantantis/iro/releases/tag/v0.3.0
