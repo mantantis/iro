@@ -17,8 +17,6 @@
 ![Best in kitty](https://img.shields.io/badge/best%20in-kitty-informational)
 ![License](https://img.shields.io/badge/license-GPL--3.0--or--later-blue)
 
-**English** · [Deutsch](README.de.md)
-
 </div>
 
 <p align="center">

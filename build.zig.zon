@@ -44,7 +44,6 @@
         "tests",
         "zig-pkg",
         "README.md",
-        "README.de.md",
         "CHANGELOG.md",
         "SECURITY.md",
         "CONTRIBUTING.md",
