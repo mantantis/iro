@@ -978,6 +978,10 @@ keys C-q; sleep 0.3
 startin "-- +5"
 ok "After -- a plus name is a file" 'screen | tail -1 | grep -qF "+5"'
 keys C-q; sleep 0.3
+cp "$E/pos.txt" "$E/-dash.txt"
+startin "+15 -- -dash.txt"
+ok "+LINE before -- applies to the next file" 'screen | tail -1 | grep -q "Zeile 15, Spalte 1" && screen | tail -1 | grep -qF -- "-dash.txt"'
+keys C-q; sleep 0.3
 cp "$E/pos.txt" "$E/pos2.txt"
 startin "+7 pos.txt odd:7 +3 pos2.txt"
 ok "+LINE applies to the next file" 'screen | tail -1 | grep -q "Zeile 7, Spalte 1"'
@@ -1007,10 +1011,20 @@ ok "Discard removes the RAM backup" '[ -z "$(ram_swaps)" ]'
 startpipe "cat pos.txt" "+30 -"
 ok "+LINE applies to piped text" 'screen | tail -1 | grep -q "Zeile 30, Spalte 1"'
 keys C-q; sleep 0.2; keys v; sleep 0.3
+startpipe "printf 'aus pipe\n'" "- pos.txt"
+ok "Piped text alongside a file opens both tabs" 'screen | grep -q "aus pipe" && screen | grep -q "pos.txt"'
+keys C-PageDown
+ok "File tab after piped text shows its content" 'screen | grep -q "zeile 1 äöü" && screen | tail -1 | grep -q "pos.txt"'
+keys C-q; sleep 0.2; keys v; sleep 0.3
 startpipe "printf 'bin\\377\\376'" "-"
 ok "Non-UTF-8 input is refused" 'screen | grep -q "kein Text in UTF-8"'
 startin "-"
 ok "Without a pipe, - explains itself" 'screen | grep -q "nichts zum Lesen"'
+
+echo "Command-line output"
+ok "--version writes to stdout" '"$IRO" --version 2>/dev/null | grep -q "^iro "'
+ok "--help writes to stdout" '"$IRO" --help 2>/dev/null | grep -q "Aufruf:"'
+ok "-h writes English usage to stdout" 'LANG=en_US.UTF-8 "$IRO" -h 2>/dev/null | grep -q "Usage:"'
 
 echo
 if [ "$fails" -eq 0 ]; then echo "All checks passed."; else echo "$fails check(s) failed."; exit 1; fi

@@ -6,6 +6,11 @@ All notable changes to iro are documented here. The format follows
 
 ## [Unreleased]
 
+### Fixed
+- Opening piped text together with a file (`command | iro - file`) no longer crashes.
+- `+LINE` before `--` (`iro +42 -- -file`) now applies to the file that follows instead of being ignored.
+- `iro --help` (`-h`) and `iro --version` now write to standard output instead of standard error, so piping them to `less` or `grep` works.
+
 ## [0.4.0] - 2026-12-13
 
 ### Added

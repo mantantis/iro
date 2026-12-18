@@ -4953,6 +4953,13 @@ fn fail(comptime fmt: []const u8, args: anytype) noreturn {
     std.process.exit(1);
 }
 
+fn writeStdout(io: Io, bytes: []const u8) !void {
+    Io.File.stdout().writeStreamingAll(io, bytes) catch |err| switch (err) {
+        error.BrokenPipe => {},
+        else => return err,
+    };
+}
+
 /// Errors before start, in the system language (init.lua has not been read
 /// yet).
 fn failL(l: Lang, comptime de: []const u8, comptime en: []const u8, args: anytype) noreturn {
@@ -4975,7 +4982,8 @@ pub fn main(init: std.process.Init) !void {
     var names_only = false;
     for (args[1..]) |a| {
         if (names_only) {
-            try file_args.append(gpa, .{ .name = a, .literal = true });
+            try file_args.append(gpa, .{ .name = a, .target = pending_target, .literal = true });
+            pending_target = null;
         } else if (std.mem.eql(u8, a, "--")) {
             names_only = true;
         } else if (std.mem.eql(u8, a, "-")) {
@@ -4984,21 +4992,22 @@ pub fn main(init: std.process.Init) !void {
         } else if (iro.cli.parsePlus(a)) |t| {
             pending_target = t;
         } else if (std.mem.eql(u8, a, "--version")) {
-            std.debug.print("iro {s} (色 · Instant · Riced · Operator) — {s} Mausmann (GPL-3.0-or-later)\n", .{ version, if (sys_lang == .en) "by" else "von" });
+            const line = try std.fmt.allocPrint(init.arena.allocator(), "iro {s} (色 · Instant · Riced · Operator) — {s} Mausmann (GPL-3.0-or-later)\n", .{ version, if (sys_lang == .en) "by" else "von" });
+            try writeStdout(io, line);
             return;
         } else if (std.mem.eql(u8, a, "--search-probe")) {
             return searchProbe(gpa, io, args);
         } else if (std.mem.eql(u8, a, "--health")) {
             const rows = try iro.health.collect(init.arena.allocator(), io, env, sys_lang, null);
             const txt = try iro.health.formatText(init.arena.allocator(), rows, version, sys_lang);
-            try Io.File.stdout().writeStreamingAll(io, txt);
+            try writeStdout(io, txt);
             return;
         } else if (std.mem.eql(u8, a, "--blade")) {
             cli_gear = .blade;
         } else if (std.mem.eql(u8, a, "--forge")) {
             cli_gear = .forge;
         } else if (std.mem.eql(u8, a, "--help") or std.mem.eql(u8, a, "-h")) {
-            std.debug.print("{s}", .{if (sys_lang == .en) usage_en else usage_de});
+            try writeStdout(io, if (sys_lang == .en) usage_en else usage_de);
             return;
         } else {
             try file_args.append(gpa, .{ .name = a, .target = pending_target });
@@ -5036,7 +5045,9 @@ pub fn main(init: std.process.Init) !void {
         const path = try resolvePath(gpa, io, arg);
         var twice: ?*Doc = null;
         for (docs.items) |doc| {
-            if (samePath(io, doc.path.?, path)) twice = doc;
+            if (doc.path) |dp| if (samePath(io, dp, path)) {
+                twice = doc;
+            };
         }
         if (twice) |doc| {
             gpa.free(path);
