@@ -169,10 +169,11 @@ of `sudo iro` — your config and theme stay intact and iro never runs as root.
 iro works as `$EDITOR` for other tools: `iro +42 file` and `iro +42,7 file` open
 at a line (and column), like nano and vim, so `less` (key `v`) lands right there.
 `iro src/main.zig:42:7` takes a location straight from a compiler error or `rg` output.
-`journalctl -b | iro -` reads a pipe into an unnamed tab that counts as unsaved;
-its crash backup stays in RAM, in case the pipe carried a secret. `iro -v file`
-(or `--view`) opens read-only without taking a file lock, for safely inspecting
-configs.
+`journalctl -b | iro -` reads a pipe into an unnamed tab that counts as unsaved
+(with automatic syntax detection for diffs, JSON, YAML, shebangs and systemd
+units); its crash backup stays in RAM, in case the pipe carried a secret.
+`iro -v file` (or `--view`) opens read-only without taking a file lock, for
+safely inspecting configs.
 
 ## Keys
 
@@ -183,6 +184,7 @@ configs.
 | Ctrl+O / Ctrl+P / Alt+Z | find file / command palette / folder from zoxide |
 | Ctrl+B | file tree (inside: Backspace up, N new file, O new folder, F2 rename, Del trash) |
 | Ctrl+F / F3 / Ctrl+R | find / find next / find and replace (`Alt+R` toggles regex `.*` with `\1…\9`) |
+| Ctrl+G / Alt+B | go to line / jump to matching bracket |
 | Ctrl+K / Ctrl+D | toggle comment / duplicate line |
 | Alt+Up / Alt+Down | move line |
 | Ctrl+Z / Ctrl+Y | undo / redo |
