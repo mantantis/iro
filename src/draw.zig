@@ -1932,17 +1932,36 @@ fn drawStatus(self: *App, win: vaxis.Window, arena: Allocator) void {
             "  ·  RO"
         else
             "";
+        const sel_wide: []const u8, const sel_short: []const u8 = if (ed.selectionStats()) |st| blk_sel: {
+            if (st.lines == 1) {
+                const c = st.chars orelse 0;
+                const w = if (self.lang == .en)
+                    std.fmt.allocPrint(arena, " ({d} {s})", .{ c, if (c == 1) "char" else "chars" }) catch ""
+                else
+                    std.fmt.allocPrint(arena, " ({d} Zeichen)", .{c}) catch "";
+                const s = fmtL(self, arena, " ({d} Z.)", " ({d} ch)", .{c});
+                break :blk_sel .{ w, s };
+            }
+            if (st.chars) |c| {
+                const w = fmtL(self, arena, " ({d} Zeilen, {d} Z.)", " ({d} lines, {d} ch)", .{ st.lines, c });
+                const s = fmtL(self, arena, " ({d} Zl.)", " ({d} ln)", .{st.lines});
+                break :blk_sel .{ w, s };
+            }
+            const w = fmtL(self, arena, " ({d} Zeilen)", " ({d} lines)", .{st.lines});
+            break :blk_sel .{ w, w };
+        } else .{ "", "" };
         const candidates = [_][]const u8{
-            fmtL(self, arena, "Zeile {d}, Spalte {d}  ·  {s}  ·  {s}  ·  {s}{s} ", "Ln {d}, Col {d}  ·  {s}  ·  {s}  ·  {s}{s} ", .{
+            fmtL(self, arena, "Zeile {d}, Spalte {d}{s}  ·  {s}  ·  {s}  ·  {s}{s} ", "Ln {d}, Col {d}{s}  ·  {s}  ·  {s}  ·  {s}{s} ", .{
                 line_no,
                 col_no,
+                sel_wide,
                 lang_name,
                 if (ed.soft_tabs) ui(self, "Leerzeichen", "Spaces") else "Tabs",
                 if (self.d.meta.eol == .crlf) "CRLF" else "LF",
                 enc_wide,
             }),
-            fmtL(self, arena, "Zeile {d}, Spalte {d}  ·  {s}{s} ", "Ln {d}, Col {d}  ·  {s}{s} ", .{ line_no, col_no, lang_name, enc_short }),
-            fmtL(self, arena, "Zeile {d}, Spalte {d}{s} ", "Ln {d}, Col {d}{s} ", .{ line_no, col_no, enc_short }),
+            fmtL(self, arena, "Zeile {d}, Spalte {d}{s}  ·  {s}{s} ", "Ln {d}, Col {d}{s}  ·  {s}{s} ", .{ line_no, col_no, sel_wide, lang_name, enc_short }),
+            fmtL(self, arena, "Zeile {d}, Spalte {d}{s}{s} ", "Ln {d}, Col {d}{s}{s} ", .{ line_no, col_no, sel_short, enc_short }),
             fmtL(self, arena, "Zeile {d}, Spalte {d} ", "Ln {d}, Col {d} ", .{ line_no, col_no }),
             std.fmt.allocPrint(arena, "{d}:{d} ", .{ line_no, col_no }) catch "",
         };

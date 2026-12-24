@@ -159,6 +159,40 @@ pub const Editor = struct {
         return .{ .start = Pos.min(a, self.cursor), .end = Pos.max(a, self.cursor) };
     }
 
+    pub const SelectionStats = struct {
+        /// Number of lines touched by the selection (a cursor resting at column 0
+        /// of the following line does not add an empty trailing line).
+        lines: usize,
+        /// Unicode codepoints in the selection (including line breaks), or `null`
+        /// when the selection spans more than 20,000 lines so status rendering
+        /// stays O(1).
+        chars: ?usize,
+    };
+
+    /// Returns line and character counts for the active selection, or `null`.
+    pub fn selectionStats(self: *const Editor) ?SelectionStats {
+        const sel = self.selection() orelse return null;
+        const lines: usize = if (sel.start.line == sel.end.line)
+            1
+        else if (sel.end.col == 0)
+            sel.end.line - sel.start.line
+        else
+            sel.end.line - sel.start.line + 1;
+        if (sel.end.line - sel.start.line > 20_000) {
+            return .{ .lines = lines, .chars = null };
+        }
+        var chars: usize = 0;
+        var line = sel.start.line;
+        while (line <= sel.end.line) : (line += 1) {
+            const l = self.buf.line(line);
+            const from: usize = if (line == sel.start.line) sel.start.col else 0;
+            const to: usize = if (line == sel.end.line) sel.end.col else l.len;
+            chars += std.unicode.utf8CountCodepoints(l[from..to]) catch (to - from);
+            if (line < sel.end.line) chars += 1; // newline between lines
+        }
+        return .{ .lines = lines, .chars = chars };
+    }
+
     /// Copy of the selected text. Caller owns the result.
     pub fn selectedText(self: *const Editor, gpa: Allocator) Allocator.Error!?[]u8 {
         const sel = self.selection() orelse return null;
@@ -2313,6 +2347,27 @@ test "regex replace with backreferences, anchors and single undo" {
     defer eol.deinit();
     try testing.expectEqual(@as(usize, 2), try ed.replaceRegexFrom(&eol, ";", .{}));
     try expectContent(&ed, "// a=1 b=2;\n// c=3;");
+}
+
+test "selectionStats counts UTF-8 characters and lines" {
+    var ed = try makeEditor("Größe\nzwei\ndrei");
+    defer ed.deinit();
+    try testing.expect(ed.selectionStats() == null);
+    // Single line: "Größe" is 5 codepoints (7 bytes).
+    ed.selectRange(.{ .start = .{ .line = 0, .col = 0 }, .end = .{ .line = 0, .col = 7 } });
+    const s1 = ed.selectionStats().?;
+    try testing.expectEqual(@as(usize, 1), s1.lines);
+    try testing.expectEqual(@as(usize, 5), s1.chars.?);
+    // Ending at column 0 of the next line counts 1 line (plus the newline).
+    ed.selectRange(.{ .start = .{ .line = 0, .col = 0 }, .end = .{ .line = 1, .col = 0 } });
+    const s2 = ed.selectionStats().?;
+    try testing.expectEqual(@as(usize, 1), s2.lines);
+    try testing.expectEqual(@as(usize, 6), s2.chars.?);
+    // Multi-line selection across all three lines.
+    ed.selectAll();
+    const s3 = ed.selectionStats().?;
+    try testing.expectEqual(@as(usize, 3), s3.lines);
+    try testing.expectEqual(@as(usize, 15), s3.chars.?);
 }
 
 test "word jumps and double click stay fast on a very long line" {

@@ -7,6 +7,7 @@ All notable changes to iro are documented here. The format follows
 ## [Unreleased]
 
 ### Added
+- Live selection counter in the status bar showing selected characters (and lines for multi-line selections).
 - Jump to the matching bracket with `Alt+B` (`matching_bracket` / `gegenklammer` in `keys`, also in the command palette), works outside Vim mode too.
 - Read-only view mode (`iro -v` / `--view`): opens files or piped input read-only without acquiring a file lock, so configs can be inspected safely.
 - Regex find and replace (`Alt+R` in the find or replace prompt toggles POSIX Extended Regular Expressions, shown as a `.*` badge). Replacements expand capture groups `\1`..`\9` (plus `\0` for the whole match and `\\` for a literal backslash) for both single matches and "All", and invalid patterns report an error instead of crashing.

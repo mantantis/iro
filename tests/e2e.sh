@@ -1120,5 +1120,16 @@ keys M-b; sleep 0.2
 ok "Alt+B jumps back from } to opening {" 'screen | tail -1 | grep -q "Zeile 1, Spalte 11"'
 keys C-q; sleep 0.3
 
+echo "Live selection counter"
+printf 'Größe\nzwei\n' > "$E/sel.txt"
+start "$E/sel.txt"
+keys S-End; sleep 0.2
+ok "Single-line selection counts UTF-8 characters" 'screen | tail -1 | grep -q "(5 Zeichen)"'
+keys C-a; sleep 0.2
+ok "Multi-line selection counts lines and characters" 'screen | tail -1 | grep -q "(2 Zeilen, 10 Z.)"'
+keys Escape; sleep 0.15
+ok "Clearing selection hides the counter" '! screen | tail -1 | grep -Eq "Zeichen|Zeilen"'
+keys C-q; sleep 0.3
+
 echo
 if [ "$fails" -eq 0 ]; then echo "All checks passed."; else echo "$fails check(s) failed."; exit 1; fi
