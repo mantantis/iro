@@ -13,7 +13,8 @@ set -u
 IRO="${IRO:-$(cd "$(dirname "$0")/.." && pwd)/zig-out/bin/iro}"
 E="$(mktemp -d)"; export XDG_STATE_HOME="$E/state" XDG_CONFIG_HOME="$E/config"
 # Backups of secrets go to the runtime folder; keep them out of the real one.
-export XDG_RUNTIME_DIR="$E/run"; mkdir -m 700 "$XDG_RUNTIME_DIR"
+export XDG_RUNTIME_DIR="$E/run" TMUX_TMPDIR="$E/tmux"
+mkdir -m 700 "$XDG_RUNTIME_DIR" "$TMUX_TMPDIR"
 # For the trash test: a folder on the same disk as the home directory (/tmp has
 # no trash) with its own throwaway trash.
 mkdir -p "${XDG_CACHE_HOME:-$HOME/.cache}"
@@ -29,7 +30,20 @@ start()  { t kill-server 2>/dev/null; sleep 0.4; t new-session -d -x 90 -y 10 "e
 keys()   { t send-keys "$@"; sleep 0.15; }
 lit()    { t send-keys -l "$1"; sleep 0.15; }
 screen() { t capture-pane -p; }
-ok()     { if eval "$2"; then echo "  ok    $1"; else echo "  FAIL  $1"; screen | sed 's/^/        | /'; fails=$((fails+1)); fi; }
+# Retry briefly so a slow CI runner finishing a redraw or helper subprocess
+# a few hundred milliseconds late does not produce a false failure.
+ok() {
+    local _try=0 _max="${IRO_E2E_RETRIES:-15}"
+    while true; do
+        if eval "$2"; then echo "  ok    $1"; return; fi
+        _try=$((_try + 1))
+        [ "$_try" -ge "$_max" ] && break
+        sleep 0.1
+    done
+    echo "  FAIL  $1"
+    screen | sed 's/^/        | /'
+    fails=$((fails+1))
+}
 
 F="$E/probe.txt"
 
