@@ -1813,6 +1813,10 @@ fn drawStatus(self: *App, win: vaxis.Window, arena: Allocator) void {
             .confirm_quit, .confirm_close => fmtL(self, arena, " Ungespeicherte Änderungen in {s}.  [S]peichern  [V]erwerfen  [A]bbrechen ", " Unsaved changes in {s}.  [S]ave  [D]iscard  [C]ancel ", .{self.fileName()}),
             .confirm_overwrite => ui(self, " Die Datei wurde außerhalb von iro geändert. Trotzdem überschreiben?  [J]a  [N]ein  [L]aden ", " The file was changed outside of iro. Overwrite anyway?  [Y]es  [N]o  [L]oad "),
             .confirm_guard => fmtL(self, arena, " Config Guard ({s}): [J]a, trotzdem  [N]ein — {s} ", " Config Guard ({s}): [Y]es, save anyway  [N]o — {s} ", .{ self.guard_tool, self.guard_err orelse "" }),
+            .confirm_convert_utf8 => if (self.d.path != null)
+                fmtL(self, arena, " {s} ist {s}. Als UTF-8 speichern und freigeben?  [J]a  [N]ein ", " {s} is {s}. Save as UTF-8 and unlock?  [Y]es  [N]o ", .{ text.cleanName(arena, self.fileName()), self.d.meta.encoding.label() })
+            else
+                fmtL(self, arena, " Eingabe ist {s}. Als UTF-8 freigeben (danach speichern)?  [J]a  [N]ein ", " Input is {s}. Convert to UTF-8 (then save)?  [Y]es  [N]o ", .{self.d.meta.encoding.label()}),
             .recover => ui(self, " Sicherung nach Absturz gefunden.  [W]iederherstellen  [V]erwerfen ", " Backup found after a crash.  [R]estore  [D]iscard "),
             .confirm_replace_file => fmtL(self, arena, " {s} gibt es schon. Ersetzen?  [J]a  [N]ein ", " {s} already exists. Replace it?  [Y]es  [N]o ", .{text.cleanName(arena, std.fs.path.basename(self.pending_save_as orelse ""))}),
             .replace_find => ui(self, " Ersetzen – suche: ", " Replace – find: "),
@@ -1883,15 +1887,25 @@ fn drawStatus(self: *App, win: vaxis.Window, arena: Allocator) void {
         const s = ui(self, "Enter öffnen · ←→ auf/zu · Rücktaste hoch · . Versteckte · Esc zum Text ", "Enter open · ←→ expand · Backspace up · . hidden · Esc to text ");
         break :blk if (@as(usize, x) + win.gwidth(s) + 2 <= win.width) s else null;
     } else blk: {
+        const enc_wide: []const u8 = if (self.d.meta.encoding != .utf8)
+            fmtL(self, arena, "  ·  {s} (Nur Lesen)", "  ·  {s} (Read-only)", .{self.d.meta.encoding.label()})
+        else
+            "";
+        const enc_short: []const u8 = if (self.d.meta.encoding != .utf8)
+            std.fmt.allocPrint(arena, "  ·  {s}", .{self.d.meta.encoding.label()}) catch ""
+        else
+            "";
         const candidates = [_][]const u8{
-            fmtL(self, arena, "Zeile {d}, Spalte {d}  ·  {s}  ·  {s}  ·  {s} ", "Ln {d}, Col {d}  ·  {s}  ·  {s}  ·  {s} ", .{
+            fmtL(self, arena, "Zeile {d}, Spalte {d}  ·  {s}  ·  {s}  ·  {s}{s} ", "Ln {d}, Col {d}  ·  {s}  ·  {s}  ·  {s}{s} ", .{
                 line_no,
                 col_no,
                 lang_name,
                 if (ed.soft_tabs) ui(self, "Leerzeichen", "Spaces") else "Tabs",
                 if (self.d.meta.eol == .crlf) "CRLF" else "LF",
+                enc_wide,
             }),
-            fmtL(self, arena, "Zeile {d}, Spalte {d}  ·  {s} ", "Ln {d}, Col {d}  ·  {s} ", .{ line_no, col_no, lang_name }),
+            fmtL(self, arena, "Zeile {d}, Spalte {d}  ·  {s}{s} ", "Ln {d}, Col {d}  ·  {s}{s} ", .{ line_no, col_no, lang_name, enc_short }),
+            fmtL(self, arena, "Zeile {d}, Spalte {d}{s} ", "Ln {d}, Col {d}{s} ", .{ line_no, col_no, enc_short }),
             fmtL(self, arena, "Zeile {d}, Spalte {d} ", "Ln {d}, Col {d} ", .{ line_no, col_no }),
             std.fmt.allocPrint(arena, "{d}:{d} ", .{ line_no, col_no }) catch "",
         };

@@ -40,11 +40,28 @@ pub const Eol = enum {
     }
 };
 
+pub const Encoding = enum {
+    utf8,
+    latin1,
+    cp1252,
+
+    pub fn label(self: Encoding) []const u8 {
+        return switch (self) {
+            .utf8 => "UTF-8",
+            .latin1 => "Latin-1",
+            .cp1252 => "CP1252",
+        };
+    }
+};
+
 /// What iro remembers about a file in order to write it back faithfully.
 pub const Meta = struct {
     eol: Eol = .lf,
     final_newline: bool = true,
     bom: bool = false,
+    /// Original character encoding. Anything other than UTF-8 opens read-only
+    /// until the user explicitly converts and saves it as UTF-8.
+    encoding: Encoding = .utf8,
     /// The file was completely empty when loaded (or is new).
     was_empty: bool = false,
     /// Modification time and size at the last load or save. This is how iro
@@ -57,19 +74,79 @@ pub const Loaded = struct {
     meta: Meta,
 };
 
-pub const DecodeError = Allocator.Error || error{NotUtf8};
+pub const DecodeError = Allocator.Error || error{BinaryFile};
+
+/// Windows-1252 mapping for bytes 0x80..0x9F. The five unassigned positions
+/// keep their ISO-8859-1 C1 codepoint so `text.hiddenKind` still flags them.
+const cp1252_high: [32]u21 = .{
+    0x20AC, 0x0081, 0x201A, 0x0192, 0x201E, 0x2026, 0x2020, 0x2021,
+    0x02C6, 0x2030, 0x0160, 0x2039, 0x0152, 0x008D, 0x017D, 0x008F,
+    0x0090, 0x2018, 0x2019, 0x201C, 0x201D, 0x2022, 0x2013, 0x2014,
+    0x02DC, 0x2122, 0x0161, 0x203A, 0x0153, 0x009D, 0x017E, 0x0178,
+};
+
+fn cp1252Codepoint(b: u8) u21 {
+    if (b >= 0x80 and b <= 0x9F) return cp1252_high[b - 0x80];
+    return b;
+}
+
+fn isBinaryControl(b: u8) bool {
+    return (b >= 0x01 and b <= 0x08) or (b >= 0x0E and b <= 0x1A) or (b >= 0x1C and b <= 0x1F);
+}
+
+/// Decodes a non-UTF-8 byte stream as Windows-1252 / ISO-8859-1, rejecting
+/// binary files (NUL bytes, UTF-16 BOMs, or a high share of control bytes).
+fn decodeLegacy(gpa: Allocator, raw: []const u8) DecodeError!struct { bytes: []u8, encoding: Encoding } {
+    if (raw.len >= 2 and ((raw[0] == 0xFF and raw[1] == 0xFE) or (raw[0] == 0xFE and raw[1] == 0xFF))) {
+        return error.BinaryFile;
+    }
+    var out_len: usize = 0;
+    var suspicious: usize = 0;
+    var has_cp1252 = false;
+    for (raw) |b| {
+        if (b == 0) return error.BinaryFile;
+        if (isBinaryControl(b)) suspicious += 1;
+        if (b >= 0x80 and b <= 0x9F) {
+            const cp = cp1252_high[b - 0x80];
+            if (cp != b) has_cp1252 = true;
+            out_len += std.unicode.utf8CodepointSequenceLength(cp) catch unreachable;
+        } else if (b < 0x80) {
+            out_len += 1;
+        } else {
+            out_len += 2;
+        }
+    }
+    if (raw.len > 0 and suspicious * 20 > raw.len) return error.BinaryFile;
+
+    const out = try gpa.alloc(u8, out_len);
+    var pos: usize = 0;
+    for (raw) |b| {
+        const cp = cp1252Codepoint(b);
+        pos += std.unicode.utf8Encode(cp, out[pos..]) catch unreachable;
+    }
+    return .{ .bytes = out, .encoding = if (has_cp1252) .cp1252 else .latin1 };
+}
 
 /// Splits file content into the buffer and the file info. Pure computation, no file
-/// access.
+/// access. Valid UTF-8 stays untouched; Latin-1 and CP1252 text is decoded to
+/// UTF-8 and tagged in `meta.encoding`; binary data is rejected.
 pub fn decode(gpa: Allocator, raw: []const u8) DecodeError!Loaded {
     var meta: Meta = .{};
     var content = raw;
+    var owned_legacy: ?[]u8 = null;
+    defer if (owned_legacy) |b| gpa.free(b);
 
     if (std.mem.startsWith(u8, content, bom)) {
         meta.bom = true;
         content = content[bom.len..];
     }
-    if (!std.unicode.utf8ValidateSlice(content)) return error.NotUtf8;
+    if (!std.unicode.utf8ValidateSlice(content)) {
+        meta.bom = false;
+        const legacy = try decodeLegacy(gpa, raw);
+        owned_legacy = legacy.bytes;
+        content = legacy.bytes;
+        meta.encoding = legacy.encoding;
+    }
 
     // Assume Windows line endings only if really every line ends that way.
     const lf_count = std.mem.count(u8, content, "\n");
@@ -127,8 +204,8 @@ pub fn load(gpa: Allocator, io: Io, dir: Io.Dir, path: []const u8) !Loaded {
 }
 
 /// Reads text piped in (`iro -`) up to the end of the stream, under the same
-/// rules as a file: UTF-8 only and at most `max_file_size`. There is no file
-/// behind it, so `meta.disk` stays empty.
+/// rules as a file: text (UTF-8, Latin-1 or CP1252) and at most `max_file_size`.
+/// There is no file behind it, so `meta.disk` stays empty.
 pub fn loadStream(gpa: Allocator, io: Io, file: Io.File) !Loaded {
     return loadStreamLimited(gpa, io, file, max_file_size);
 }
@@ -605,8 +682,32 @@ test "Windows line endings are detected and hidden" {
     try testing.expectEqualStrings("eins", loaded.buf.line(0));
 }
 
-test "non-UTF-8 is rejected" {
-    try testing.expectError(error.NotUtf8, decode(testing.allocator, "bin\xff\xfe\x00"));
+test "binary files are rejected while Latin-1 and CP1252 decode cleanly" {
+    try testing.expectError(error.BinaryFile, decode(testing.allocator, "bin\xff\xfe\x00"));
+    try testing.expectError(error.BinaryFile, decode(testing.allocator, "\xff\xfeH\x00i\x00"));
+    try testing.expectError(error.BinaryFile, decode(testing.allocator, "\xfe\xff\x00H\x00i"));
+    try testing.expectError(error.BinaryFile, decode(testing.allocator, "\x01\x02\x03\xff\xfe"));
+
+    // ISO-8859-1 / Latin-1: umlauts and sharp s, Windows line endings preserved.
+    var lat = try decode(testing.allocator, "Gr\xf6\xdfe\r\n\xc4\xd6\xdc\r\n");
+    defer lat.buf.deinit();
+    try testing.expectEqual(Encoding.latin1, lat.meta.encoding);
+    try testing.expectEqual(Eol.crlf, lat.meta.eol);
+    try testing.expect(!lat.meta.bom);
+    try testing.expectEqualStrings("Größe", lat.buf.line(0));
+    try testing.expectEqualStrings("ÄÖÜ", lat.buf.line(1));
+
+    // Windows-1252 / CP1252: Euro sign, en-dash, German quotes.
+    var cp = try decode(testing.allocator, "10 \x80 \x96 \x84Hallo\x93\n");
+    defer cp.buf.deinit();
+    try testing.expectEqual(Encoding.cp1252, cp.meta.encoding);
+    try testing.expectEqualStrings("10 € – „Hallo“", cp.buf.line(0));
+
+    // UTF-8 BOM followed by non-UTF-8 bytes does not pretend to be a UTF-8 BOM.
+    var fake_bom = try decode(testing.allocator, "\xef\xbb\xbfGr\xf6\xdfe\n");
+    defer fake_bom.buf.deinit();
+    try testing.expect(!fake_bom.meta.bom);
+    try testing.expectEqual(Encoding.latin1, fake_bom.meta.encoding);
 }
 
 test "piped text is read under the same rules as a file" {
@@ -614,6 +715,7 @@ test "piped text is read under the same rules as a file" {
     defer tmp.cleanup();
     const io = testing.io;
     try tmp.dir.writeFile(io, .{ .sub_path = "in.txt", .data = "eins\r\nzwei äöü\r\n" });
+    try tmp.dir.writeFile(io, .{ .sub_path = "latin.txt", .data = "Gr\xf6\xdfe\n" });
     try tmp.dir.writeFile(io, .{ .sub_path = "bin", .data = "bin\xff\xfe\x00" });
 
     const f = try tmp.dir.openFile(io, "in.txt", .{});
@@ -622,7 +724,15 @@ test "piped text is read under the same rules as a file" {
     defer loaded.buf.deinit();
     try testing.expectEqualStrings("zwei äöü", loaded.buf.line(1));
     try testing.expectEqual(Eol.crlf, loaded.meta.eol);
+    try testing.expectEqual(Encoding.utf8, loaded.meta.encoding);
     try testing.expect(loaded.meta.disk == null);
+
+    const lf = try tmp.dir.openFile(io, "latin.txt", .{});
+    defer lf.close(io);
+    var lat = try loadStream(testing.allocator, io, lf);
+    defer lat.buf.deinit();
+    try testing.expectEqual(Encoding.latin1, lat.meta.encoding);
+    try testing.expectEqualStrings("Größe", lat.buf.line(0));
 
     const big = try tmp.dir.openFile(io, "in.txt", .{});
     defer big.close(io);
@@ -630,7 +740,7 @@ test "piped text is read under the same rules as a file" {
 
     const b = try tmp.dir.openFile(io, "bin", .{});
     defer b.close(io);
-    try testing.expectError(error.NotUtf8, loadStream(testing.allocator, io, b));
+    try testing.expectError(error.BinaryFile, loadStream(testing.allocator, io, b));
 }
 
 test "save and reload from disk" {

@@ -1016,10 +1016,50 @@ ok "Piped text alongside a file opens both tabs" 'screen | grep -q "aus pipe" &&
 keys C-PageDown
 ok "File tab after piped text shows its content" 'screen | grep -q "zeile 1 äöü" && screen | tail -1 | grep -q "pos.txt"'
 keys C-q; sleep 0.2; keys v; sleep 0.3
-startpipe "printf 'bin\\377\\376'" "-"
-ok "Non-UTF-8 input is refused" 'screen | grep -q "kein Text in UTF-8"'
+startpipe "printf 'bin\\000\\377\\376'" "-"
+ok "Binary piped input is refused" 'screen | grep -q "Binärdaten"'
+startpipe "printf 'Gr\\366\\337e\\n'" "-"
+ok "Latin-1 piped input opens readable and read-only" 'screen | sed -n 1p | grep -q "^  1 Größe" && screen | tail -1 | grep -q "Latin-1"'
+keys C-q; sleep 0.2; keys v; sleep 0.3
 startin "-"
 ok "Without a pipe, - explains itself" 'screen | grep -q "nichts zum Lesen"'
+
+echo "Non-UTF-8 text files (Latin-1 / CP1252)"
+printf 'Gr\366\337e\n' > "$E/latin1.txt"
+printf '10 \200 \226 \204ok\223\n' > "$E/cp1252.txt"
+printf 'bin\000\377\376' > "$E/real.bin"
+startin "real.bin"
+ok "Binary file is refused on the command line" 'screen | grep -q "Binärdatei"'
+start "$E/cp1252.txt"
+ok "CP1252 file decodes Euro, dash and quotes" 'screen | sed -n 1p | grep -q "^  1 10 € – „ok“"'
+ok "Status bar names CP1252 read-only" 'screen | tail -1 | grep -q "CP1252"'
+keys C-q; sleep 0.3
+start "$E/latin1.txt"
+ok "Latin-1 file opens readable" 'screen | sed -n 1p | grep -q "^  1 Größe"'
+ok "Opening warns that it is read-only" 'screen | tail -1 | grep -q "Nur zum Lesen (Latin-1"'
+lit 'X'
+ok "Typing is blocked while read-only" '[ "$(screen | sed -n 1p)" = "  1 Größe" ]'
+keys C-s; sleep 0.2
+ok "Ctrl+S asks before converting to UTF-8" 'screen | tail -1 | grep -qF "Als UTF-8 speichern"'
+keys n; sleep 0.2
+ok "Declining leaves original Latin-1 bytes untouched" '[ "$(od -An -tx1 -v "$E/latin1.txt" | tr -d " \n")" = "4772f6df650a" ]'
+lit 'Y'
+ok "Still read-only after declining" '[ "$(screen | sed -n 1p)" = "  1 Größe" ]'
+keys C-s; sleep 0.2; keys j; sleep 0.3
+ok "Confirming converts and saves as UTF-8" '[ "$(cat "$E/latin1.txt")" = "Größe" ]'
+ok "Status confirms editable UTF-8" 'screen | tail -1 | grep -q "Als UTF-8 gespeichert"'
+keys End; lit '!'; keys C-s; sleep 0.3
+ok "File is editable after conversion" '[ "$(cat "$E/latin1.txt")" = "Größe!" ]'
+keys C-q; sleep 0.3
+# F12 (Save as) saves a UTF-8 copy while leaving the original Latin-1 intact.
+printf 'Gr\366\337e\n' > "$E/latin1-orig.txt"
+start "$E/latin1-orig.txt"
+keys F12; sleep 0.2
+keys C-BSpace 2>/dev/null; for i in $(seq 1 120); do t send-keys BSpace; done; sleep 0.2
+lit "$E/latin1-copy.txt"; keys Enter; sleep 0.3
+ok "F12 writes a UTF-8 copy" '[ "$(cat "$E/latin1-copy.txt")" = "Größe" ]'
+ok "Original Latin-1 file stays byte-identical" '[ "$(od -An -tx1 -v "$E/latin1-orig.txt" | tr -d " \n")" = "4772f6df650a" ]'
+keys C-q; sleep 0.3
 
 echo "Command-line output"
 ok "--version writes to stdout" '"$IRO" --version 2>/dev/null | grep -q "^iro "'

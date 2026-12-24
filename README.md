@@ -100,6 +100,10 @@ Alt+G switches at any time, and the keys never change between gears.
   version.
 - **Open twice?** The second iro only reads along, so neither overwrites the other.
   No stale-lock nagging after a crash.
+- **Not UTF-8?** Latin-1 and Windows-1252 text files still open read-only with a
+  warning, so legacy configs and logs stay readable; Ctrl+S converts and saves as
+  UTF-8 after confirming (or F12 saves a UTF-8 copy). True binary files stay
+  closed, and files above 256 MB are deliberately refused.
 - “Save as” never silently replaces an existing file.
 
 ### 🔒 Secure by design

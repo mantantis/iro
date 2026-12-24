@@ -6,6 +6,9 @@ All notable changes to iro are documented here. The format follows
 
 ## [Unreleased]
 
+### Added
+- Non-UTF-8 text files (Latin-1 / Windows-1252) now open read-only with a warning instead of being refused, so legacy configs and logs stay readable; Ctrl+S converts and saves them as UTF-8 after confirming (with the original kept in local history), and F12 saves a UTF-8 copy. True binary files (NUL bytes, UTF-16 BOMs or heavy control bytes) are still refused.
+
 ### Fixed
 - Opening piped text together with a file (`command | iro - file`) no longer crashes.
 - `+LINE` before `--` (`iro +42 -- -file`) now applies to the file that follows instead of being ignored.

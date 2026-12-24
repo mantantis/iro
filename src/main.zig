@@ -55,7 +55,7 @@ const Event = union(enum) {
 
 const Loop = vaxis.Loop(Event);
 
-pub const PromptKind = enum { search, save_as, open, goto_line, tree_new_file, tree_new_dir, tree_rename, confirm_quit, confirm_close, confirm_overwrite, confirm_guard, confirm_trash, recover, confirm_replace_file, replace_find, replace_with, confirm_each, vim_cmd };
+pub const PromptKind = enum { search, save_as, open, goto_line, tree_new_file, tree_new_dir, tree_rename, confirm_quit, confirm_close, confirm_overwrite, confirm_guard, confirm_convert_utf8, confirm_trash, recover, confirm_replace_file, replace_find, replace_with, confirm_each, vim_cmd };
 
 pub const Prompt = struct {
     kind: PromptKind,
@@ -206,7 +206,7 @@ pub const Doc = struct {
     /// Takes ownership of `ed` and `path`. If creation fails, both still belong to the caller.
     fn create(gpa: Allocator, ed: Editor, meta: fileio.Meta, path: ?[]u8) Allocator.Error!*Doc {
         const self = try gpa.create(Doc);
-        self.* = .{ .ed = ed, .meta = meta, .path = path };
+        self.* = .{ .ed = ed, .meta = meta, .path = path, .read_only = meta.encoding != .utf8 };
         return self;
     }
 
@@ -306,8 +306,12 @@ pub const App = struct {
     guard_tool: []const u8 = "",
     guard_err: ?[]u8 = null,
     /// Whether the save that the Config Guard question interrupted had
-    /// already been allowed to overwrite a changed file.
+    /// already been allowed to overwrite a changed file or convert to UTF-8.
     guard_overwrite: bool = false,
+    guard_convert_utf8: bool = false,
+    /// Save flags carried across the UTF-8 conversion and overwrite prompts.
+    convert_overwrite: bool = false,
+    overwrite_convert_utf8: bool = false,
     /// Find and replace: what is searched for, what it is replaced with and how
     /// many replacements so far.
     replace_needle: std.ArrayList(u8) = .empty,
@@ -963,12 +967,33 @@ pub const App = struct {
 
     // ───────────── Help page ─────────────
 
+    fn encodingReadOnly(self: *const App) bool {
+        return self.d.read_only and self.d.foreign == null and self.d.meta.encoding != .utf8;
+    }
+
+    fn sayEncodingReadOnly(self: *App) void {
+        const enc = self.d.meta.encoding.label();
+        self.say(true, "Nur zum Lesen ({s}, kein UTF-8). {s} wandelt in UTF-8 um.", "Read-only ({s}, not UTF-8). {s} converts to UTF-8.", .{ enc, self.cfg.keyLabel(.save) });
+    }
+
+    /// Blocks saving for tabs that must never be written (help page, another
+    /// iro holds the lock). Non-UTF-8 files may still be saved after explicit
+    /// confirmation to convert to UTF-8.
+    fn saveLocked(self: *App) bool {
+        if (self.encodingReadOnly()) return false;
+        return self.locked();
+    }
+
     /// Is the front tab read-only? Then the status line says so right away, so
     /// nobody wonders why nothing happens.
     fn locked(self: *App) bool {
         if (!self.d.read_only) return false;
         if (self.d.foreign != null) {
             self.sayForeign();
+            return true;
+        }
+        if (self.d.meta.encoding != .utf8) {
+            self.sayEncodingReadOnly();
             return true;
         }
         self.say(false, "Die Hilfe ist nur zum Lesen. {s} schließt sie.", "The help is read-only. {s} closes it.", .{self.cfg.keyLabel(.close_tab)});
@@ -1091,7 +1116,7 @@ pub const App = struct {
         d.unlock(self.gpa);
         d.foreign = null;
         const file = d.path orelse return;
-        d.read_only = false;
+        d.read_only = d.meta.encoding != .utf8;
         var dir_buf: [Io.Dir.max_path_bytes]u8 = undefined;
         const state_dir = self.statePath(&dir_buf, "swap") orelse return;
         // The lock belongs to the real file, so a second name for it (a
@@ -1322,14 +1347,23 @@ pub const App = struct {
         overwrite: bool = false,
         /// The user saw the Config Guard warning and saves anyway.
         guard_ok: bool = false,
+        /// The user explicitly agreed to convert a non-UTF-8 file to UTF-8.
+        convert_utf8: bool = false,
     };
 
     fn save(self: *App, opts: SaveOpts) void {
         self.save_ok = false;
+        if (self.d.meta.encoding != .utf8 and !opts.convert_utf8) {
+            self.openPrompt(.confirm_convert_utf8, "");
+            self.convert_overwrite = opts.overwrite;
+            return;
+        }
         const path = self.d.path orelse return self.openPrompt(.save_as, "");
         const cwd = Io.Dir.cwd();
         if (!opts.overwrite and fileio.changedOnDisk(self.io, cwd, path, self.d.meta)) {
-            return self.openPrompt(.confirm_overwrite, "");
+            self.openPrompt(.confirm_overwrite, "");
+            self.overwrite_convert_utf8 = opts.convert_utf8;
+            return;
         }
         if (!opts.guard_ok and self.cfg.config_guard) {
             const draft = fileio.encode(self.gpa, &self.d.ed.buf, self.d.meta) catch null;
@@ -1342,6 +1376,7 @@ pub const App = struct {
                 if (iro.guard.checkPreSave(self.gpa, self.io, check_path, bytes, self.lang) catch null) |prob| {
                     self.openPrompt(.confirm_guard, "");
                     self.guard_overwrite = opts.overwrite;
+                    self.guard_convert_utf8 = opts.convert_utf8;
                     self.guard_tool = prob.tool;
                     self.guard_err = prob.detail;
                     return;
@@ -1350,8 +1385,9 @@ pub const App = struct {
         }
         // The state on disk goes into the history before it is overwritten.
         // Saving an untouched tab changes nothing on disk, unless it overwrites
-        // someone else's edit, which is worth keeping too.
-        if (self.cfg.history and (self.d.ed.isModified() or opts.overwrite)) {
+        // someone else's edit or converts a non-UTF-8 file, which is worth
+        // keeping too.
+        if (self.cfg.history and (self.d.ed.isModified() or opts.overwrite or opts.convert_utf8)) {
             var root_buf: [Io.Dir.max_path_bytes]u8 = undefined;
             if (self.statePath(&root_buf, "history")) |root| iro.history.keep(self.gpa, self.io, root, path) catch {};
         }
@@ -1363,6 +1399,11 @@ pub const App = struct {
             self.after_save = .stay;
             return self.say(true, "Speichern fehlgeschlagen: {s}", "Saving failed: {s}", .{@errorName(err)});
         };
+        const converted = self.d.meta.encoding != .utf8;
+        if (converted) {
+            self.d.meta.encoding = .utf8;
+            self.d.read_only = self.d.foreign != null;
+        }
         self.save_ok = true;
         self.d.ed.markSaved();
         self.rememberRecent(path);
@@ -1370,7 +1411,11 @@ pub const App = struct {
         self.loadGitBase(self.d);
         self.removeSwap(self.d);
         const n = self.d.ed.buf.lineCount();
-        self.say(false, "Gespeichert: {s} ({d} {s})", "Saved: {s} ({d} {s})", .{ self.fileName(), n, if (self.lang == .en) (if (n == 1) "line" else "lines") else (if (n == 1) "Zeile" else "Zeilen") });
+        if (converted) {
+            self.say(false, "Als UTF-8 gespeichert: {s} (jetzt bearbeitbar)", "Saved as UTF-8: {s} (now editable)", .{self.fileName()});
+        } else {
+            self.say(false, "Gespeichert: {s} ({d} {s})", "Saved: {s} ({d} {s})", .{ self.fileName(), n, if (self.lang == .en) (if (n == 1) "line" else "lines") else (if (n == 1) "Zeile" else "Zeilen") });
+        }
         // Saving your init.lua should take effect immediately, without hunting
         // for "Reload settings". An error in it stays a message, and the
         // running settings stay as they are.
@@ -1438,6 +1483,7 @@ pub const App = struct {
         const old_path = d.path;
         const old_swap = d.swap_path;
         const old_disk = d.meta.disk;
+        const old_encoding = d.meta.encoding;
         const old_read_only = d.read_only;
         d.swap_path = null;
         d.path = new_path;
@@ -1446,7 +1492,7 @@ pub const App = struct {
         // Another iro has the target open: writing into it would destroy its
         // work, so nothing is saved.
         const foreign = d.foreign;
-        if (foreign == null) self.save(.{ .overwrite = true });
+        if (foreign == null) self.save(.{ .overwrite = true, .convert_utf8 = true });
         // If the Config Guard asks first, the tab keeps its new name; the
         // answer then saves under it (or not).
         const guard_asks = if (self.prompt) |p| p.kind == .confirm_guard else false;
@@ -1456,6 +1502,7 @@ pub const App = struct {
             d.swap_path = old_swap;
             d.path = old_path;
             d.meta.disk = old_disk;
+            d.meta.encoding = old_encoding;
             self.lockDoc(d);
             // A tab without a file has no lock to decide; it keeps what it
             // was (the help stays read-only, an unnamed text stays editable).
@@ -1523,7 +1570,13 @@ pub const App = struct {
         }
         // Coming back to a tab is a good moment to look at its file again.
         const outside = self.checkOutside(self.d);
-        if (outside != .none) self.sayOutside(outside, self.d) else self.sayForeign();
+        if (outside != .none) {
+            self.sayOutside(outside, self.d);
+        } else if (self.d.foreign != null) {
+            self.sayForeign();
+        } else if (self.d.meta.encoding != .utf8) {
+            self.sayEncodingReadOnly();
+        }
         self.updateTitle();
     }
 
@@ -1625,7 +1678,7 @@ pub const App = struct {
             } else {
                 defer gpa.free(path);
                 return switch (err) {
-                    error.NotUtf8 => self.say(true, "{s} ist keine Textdatei in UTF-8, bleibt zu", "{s} is not a UTF-8 text file, leaving it closed", .{name}),
+                    error.BinaryFile => self.say(true, "{s} ist eine Binärdatei, bleibt zu", "{s} is a binary file, leaving it closed", .{name}),
                     error.FileTooBig => self.say(true, "{s} ist größer als 256 MB", "{s} is larger than 256 MB", .{name}),
                     error.IsDir => self.say(true, "{s} ist ein Ordner", "{s} is a folder", .{name}),
                     error.FileNotFound => self.say(true, "{s} gibt es nicht", "{s} does not exist", .{name}),
@@ -2413,7 +2466,7 @@ pub const App = struct {
         };
         defer gpa.free(raw);
         var loaded = fileio.decode(gpa, raw) catch {
-            return self.say(true, "Diese Version ist kein Text in UTF-8", "That version is not UTF-8 text", .{});
+            return self.say(true, "Diese Version ist eine Binärdatei", "That version is binary data", .{});
         };
         defer loaded.buf.deinit();
         const txt = loaded.buf.toBytes(gpa, "\n") catch return self.sayOom();
@@ -2522,6 +2575,7 @@ pub const App = struct {
         if (std.mem.eql(u8, txt, mine)) {
             // Only the time stamp moved (touch, a save without changes).
             d.meta = loaded.meta;
+            d.read_only = d.foreign != null or d.meta.encoding != .utf8;
             d.ed.markSaved();
             return .same;
         }
@@ -2530,6 +2584,7 @@ pub const App = struct {
         d.ed.setCursor(at, false);
         d.ed.markSaved();
         d.meta = loaded.meta;
+        d.read_only = d.foreign != null or d.meta.encoding != .utf8;
         self.loadGitBase(d);
         return .replaced;
     }
@@ -2929,7 +2984,10 @@ pub const App = struct {
         self.msg_len = 0;
         self.d.follow = true;
         switch (cmd) {
-            .save, .save_as, .undo, .redo, .cut, .paste, .replace, .comment, .duplicate_line, .line_up, .line_down => {
+            .save, .save_as => {
+                if (self.saveLocked()) return;
+            },
+            .undo, .redo, .cut, .paste, .replace, .comment, .duplicate_line, .line_up, .line_down => {
                 if (self.locked()) return;
             },
             else => {},
@@ -3422,6 +3480,10 @@ pub const App = struct {
         if (self.guard_err) |e| self.gpa.free(e);
         self.guard_err = null;
         self.guard_tool = "";
+        self.guard_overwrite = false;
+        self.guard_convert_utf8 = false;
+        self.convert_overwrite = false;
+        self.overwrite_convert_utf8 = false;
     }
 
     // ───────────── Find and replace ─────────────
@@ -3588,9 +3650,10 @@ pub const App = struct {
             },
             .confirm_overwrite => {
                 if (self.yes(key)) {
+                    const convert_utf8 = self.overwrite_convert_utf8;
                     self.closePrompt();
                     // Overwriting is agreed; the Config Guard still has its say.
-                    self.save(.{ .overwrite = true });
+                    self.save(.{ .overwrite = true, .convert_utf8 = convert_utf8 });
                 } else if (letter(key, 'l')) {
                     self.closePrompt();
                     self.after_save = .stay;
@@ -3604,8 +3667,26 @@ pub const App = struct {
             .confirm_guard => {
                 if (self.yes(key)) {
                     const overwrite = self.guard_overwrite;
+                    const convert_utf8 = self.guard_convert_utf8;
                     self.closePrompt();
-                    self.save(.{ .overwrite = overwrite, .guard_ok = true });
+                    self.save(.{ .overwrite = overwrite, .guard_ok = true, .convert_utf8 = convert_utf8 });
+                } else if (cp == Key.escape or letter(key, 'n') or self.cancel(key)) {
+                    self.closePrompt();
+                    self.after_save = .stay;
+                }
+                return;
+            },
+            .confirm_convert_utf8 => {
+                if (self.yes(key)) {
+                    const overwrite = self.convert_overwrite;
+                    self.closePrompt();
+                    if (self.d.path == null) {
+                        self.d.meta.encoding = .utf8;
+                        self.d.read_only = false;
+                        self.openPrompt(.save_as, "");
+                    } else {
+                        self.save(.{ .overwrite = overwrite, .convert_utf8 = true });
+                    }
                 } else if (cp == Key.escape or letter(key, 'n') or self.cancel(key)) {
                     self.closePrompt();
                     self.after_save = .stay;
@@ -4189,7 +4270,7 @@ pub const App = struct {
             }
             return;
         }
-        if (self.locked()) return;
+        if (self.saveLocked()) return;
         self.after_save = if (last_tab) .quit else .close;
         self.save(.{});
     }
@@ -4258,10 +4339,10 @@ pub const App = struct {
 
         if (std.mem.eql(u8, verb, "w") or std.mem.eql(u8, verb, "write")) {
             if (arg.len == 0) {
-                if (self.locked()) return;
+                if (self.saveLocked()) return;
                 self.save(.{});
             } else {
-                if (self.locked()) return;
+                if (self.saveLocked()) return;
                 const typed = self.expandHome(self.frame.allocator(), arg);
                 const resolved = resolvePath(self.gpa, self.io, typed) catch
                     return self.say(true, "Ungültiger Pfad", "Invalid path", .{});
@@ -4725,7 +4806,7 @@ fn loadStdin(gpa: Allocator, io: Io, l: Lang) !*Doc {
     const in = Io.File.stdin();
     if (in.isTty(io) catch false) failL(l, "nichts zum Lesen für -. Beispiel: journalctl -b | iro -", "nothing piped in for -. Example: journalctl -b | iro -", .{});
     const loaded = fileio.loadStream(gpa, io, in) catch |err| switch (err) {
-        error.NotUtf8 => failL(l, "Die Eingabe ist kein Text in UTF-8.", "The input is not UTF-8 text.", .{}),
+        error.BinaryFile => failL(l, "Die Eingabe sind Binärdaten, kein lesbarer Text.", "The input is binary data, not readable text.", .{}),
         error.FileTooBig => failL(l, "Die Eingabe ist größer als 256 MB.", "The input is larger than 256 MB.", .{}),
         else => failL(l, "Die Eingabe lässt sich nicht lesen ({s}).", "The input cannot be read ({s}).", .{@errorName(err)}),
     };
@@ -5063,7 +5144,7 @@ pub fn main(init: std.process.Init) !void {
                 if (docs.items.len == 0) first_is_new = true;
                 try docs.append(gpa, try Doc.create(gpa, try Editor.init(gpa), .{}, path));
             },
-            error.NotUtf8 => failL(sys_lang, "{s} ist keine Textdatei in UTF-8. iro öffnet sie nicht, um nichts zu beschädigen.", "{s} is not a UTF-8 text file. iro won't open it so nothing gets damaged.", .{arg}),
+            error.BinaryFile => failL(sys_lang, "{s} ist eine Binärdatei und kein lesbarer Text. iro öffnet sie nicht, um nichts zu beschädigen.", "{s} is a binary file, not readable text. iro won't open it so nothing gets damaged.", .{arg}),
             error.FileTooBig => failL(sys_lang, "{s} ist größer als 256 MB.", "{s} is larger than 256 MB.", .{arg}),
             // A folder becomes the root of the file tree.
             error.IsDir => {
