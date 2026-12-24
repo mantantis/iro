@@ -360,6 +360,11 @@ pub fn draw(self: *App) void {
         const sel_bg = self.selectionBg();
         const faint = self.faintStyle();
         const needle = self.activeNeedle();
+        var active_re: ?iro.regex.Regex = if (self.search_regex and needle.len > 0)
+            iro.regex.Regex.compileSmart(self.gpa, needle, null, null) catch null
+        else
+            null;
+        defer if (active_re) |*r| r.deinit();
         const left = self.d.left_col;
         const pair: ?[2]Pos = if (self.cfg.brackets and sel == null) ed.bracketPair(2000) else null;
         self.syncGit(arena);
@@ -409,7 +414,14 @@ pub fn draw(self: *App) void {
             const content_end = std.mem.trimEnd(u8, l, " \t").len;
             // All matches of the current search in this line.
             var hits: ?[]bool = null;
-            if (needle.len > 0 and l.len >= needle.len) {
+            if (active_re) |*re| {
+                if (l.len > 0) {
+                    if (arena.alloc(bool, l.len)) |h| {
+                        @memset(h, false);
+                        if (re.markLine(arena, l, h)) hits = h;
+                    } else |_| {}
+                }
+            } else if (!self.search_regex and needle.len > 0 and l.len >= needle.len) {
                 if (arena.alloc(bool, l.len)) |h| {
                     @memset(h, false);
                     var from: usize = 0;
@@ -617,7 +629,9 @@ pub fn draw(self: *App) void {
 
         // Braille minimap to the right of the text, before the scrollbar.
         if (self.minimap_w > 0) {
-            drawMinimap(self, tw, arena, marks, needle, cl_bg, faint, accent, warn);
+            const mm_re: ?*const iro.regex.Regex = if (active_re) |*r| r else null;
+            const mm_needle: []const u8 = if (self.search_regex) "" else needle;
+            drawMinimap(self, tw, arena, marks, mm_needle, mm_re, cl_bg, faint, accent, warn);
         }
 
         // Scrollbar: shows which part of the file is visible.
@@ -833,6 +847,7 @@ fn drawMinimap(
     arena: Allocator,
     marks: []const iro.gitdiff.Mark,
     needle: []const u8,
+    re: ?*const iro.regex.Regex,
     cl_bg: ?vaxis.Color,
     faint: vaxis.Style,
     accent: vaxis.Color,
@@ -847,6 +862,7 @@ fn drawMinimap(
         self.d.ed.cursor.line,
         marks,
         needle,
+        re,
     ) catch return;
 
     const theme = self.cfg.theme;
@@ -1649,6 +1665,7 @@ fn currentHints(self: *App, arena: Allocator) []const Hint {
             .search => &.{
                 .{ .key = "Enter", .label = .{ .de = "Weiter", .en = "Next" } },
                 .{ .key = "↑", .label = .{ .de = "Zurück", .en = "Back" } },
+                .{ .key = "Alt+R", .label = .{ .de = "Regex (.*)", .en = "Regex (.*)" } },
                 .{ .key = "Esc", .label = .{ .de = "Schließen", .en = "Close" } },
                 .{ .key = "^⌫", .label = .{ .de = "Eingabe leeren", .en = "Clear input" } },
             },
@@ -1661,14 +1678,25 @@ fn currentHints(self: *App, arena: Allocator) []const Hint {
             .replace_find => &.{
                 .{ .key = "Enter", .label = .{ .de = "Weiter zum Ersatz", .en = "On to replacement" } },
                 .{ .key = "↓↑", .label = .{ .de = "Treffer ansehen", .en = "Browse matches" } },
+                .{ .key = "Alt+R", .label = .{ .de = "Regex (.*)", .en = "Regex (.*)" } },
                 .{ .key = "Esc", .label = .{ .de = "Abbrechen", .en = "Cancel" } },
+            },
+            .replace_with => if (self.search_regex) &.{
+                .{ .key = "Enter", .label = .{ .de = "Bestätigen", .en = "Confirm" } },
+                .{ .key = "\\1…\\9", .label = .{ .de = "Gruppe", .en = "Group" } },
+                .{ .key = "Esc", .label = .{ .de = "Abbrechen", .en = "Cancel" } },
+                .{ .key = "^⌫", .label = .{ .de = "Eingabe leeren", .en = "Clear input" } },
+            } else &.{
+                .{ .key = "Enter", .label = .{ .de = "Bestätigen", .en = "Confirm" } },
+                .{ .key = "Esc", .label = .{ .de = "Abbrechen", .en = "Cancel" } },
+                .{ .key = "^⌫", .label = .{ .de = "Eingabe leeren", .en = "Clear input" } },
             },
             .vim_cmd => &.{
                 .{ .key = "Enter", .label = .{ .de = "Ausführen", .en = "Run" } },
                 .{ .key = "Tab", .label = .{ .de = "Pfad ergänzen", .en = "Complete path" } },
                 .{ .key = "Esc", .label = .{ .de = "Abbrechen", .en = "Cancel" } },
             },
-            .goto_line, .tree_new_file, .tree_new_dir, .tree_rename, .replace_with => &.{
+            .goto_line, .tree_new_file, .tree_new_dir, .tree_rename => &.{
                 .{ .key = "Enter", .label = .{ .de = "Bestätigen", .en = "Confirm" } },
                 .{ .key = "Esc", .label = .{ .de = "Abbrechen", .en = "Cancel" } },
                 .{ .key = "^⌫", .label = .{ .de = "Eingabe leeren", .en = "Clear input" } },
@@ -1828,13 +1856,18 @@ fn drawStatus(self: *App, win: vaxis.Window, arena: Allocator) void {
             .search, .save_as, .open, .goto_line, .tree_new_file, .tree_new_dir, .tree_rename, .replace_find, .replace_with, .vim_cmd => false,
             else => true,
         };
+        const show_regex_pill = self.search_regex and (p.kind == .search or p.kind == .replace_find or p.kind == .replace_with);
+        if (show_regex_pill) {
+            put(win, &x, y, " ", .{});
+            put(win, &x, y, " .* ", .{ .fg = self.pinkColor(), .reverse = true, .bold = true });
+        }
         put(win, &x, y, label, .{ .fg = if (is_question) self.warnColor() else self.accentColor(), .bold = true });
         if (!is_question) {
             put(win, &x, y, p.input.items, .{});
             win.setCursorShape(.beam);
             win.showCursor(@min(x, win.width - 1), y);
             if (p.kind == .search and self.hints_h == 0) {
-                put(win, &x, y, ui(self, "   Enter/↓ weiter · ↑ zurück · Esc schließen", "   Enter/↓ next · ↑ back · Esc close"), .{ .dim = true });
+                put(win, &x, y, ui(self, "   Enter/↓ weiter · ↑ zurück · Alt+R .* · Esc schließen", "   Enter/↓ next · ↑ back · Alt+R .* · Esc close"), .{ .dim = true });
             }
             if (self.msg_len > 0) {
                 put(win, &x, y, "   ", .{});

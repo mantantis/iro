@@ -1061,6 +1061,39 @@ ok "F12 writes a UTF-8 copy" '[ "$(cat "$E/latin1-copy.txt")" = "Größe" ]'
 ok "Original Latin-1 file stays byte-identical" '[ "$(od -An -tx1 -v "$E/latin1-orig.txt" | tr -d " \n")" = "4772f6df650a" ]'
 keys C-q; sleep 0.3
 
+echo "Regex find and replace (Alt+R)"
+printf 'foo12 bar foo34\na=1 b=2\nc=3 d=4\n' > "$E/regex.txt"
+start "$E/regex.txt"
+keys C-f; keys M-r; sleep 0.2
+ok "Alt+R toggles the .* badge in the find prompt" 'screen | tail -1 | grep -qF ".*"'
+lit '[unclosed'; sleep 0.2
+ok "Invalid regex shows an error without crashing" 'screen | tail -1 | grep -q "Ungültiges Muster:"'
+keys -N 20 BSpace; sleep 0.2
+lit 'foo[0-9]+'; keys Enter; keys Escape; lit 'HIT'
+ok "Regex find selects and replaces the next match" '[ "$(screen | sed -n 1p)" = "  1 foo12 bar HIT" ]'
+keys C-z; keys C-Home
+# Regex replace with capture groups \1, \2 (search_regex is still on).
+keys C-r; keys -N 20 BSpace; sleep 0.2
+lit '([a-z]+)=([0-9]+)'; keys Enter; sleep 0.2
+ok "Replace prompt keeps the .* badge" 'screen | tail -1 | grep -qF ".*"'
+lit '\2:\1'; keys Enter; sleep 0.2
+ok "Asks at first regex match" 'screen | tail -1 | grep -qF "[J]a  [N]ein  [A]lle"'
+keys j; sleep 0.15; keys n; sleep 0.15; keys a; sleep 0.2
+ok "Single match and All expand backreferences" '[ "$(screen | sed -n 2p)" = "  2 1:a b=2" ] && [ "$(screen | sed -n 3p)" = "  3 3:c 4:d" ]'
+ok "Counts all regex replacements" 'screen | tail -1 | grep -q "3 Stellen ersetzt"'
+keys C-z; sleep 0.15
+ok "One undo restores all matches replaced by All" '[ "$(screen | sed -n 3p)" = "  3 c=3 d=4" ]'
+# Zero-length anchor replace (`^` -> `// `) without hanging.
+keys C-Home; keys C-r; keys -N 30 BSpace; sleep 0.2
+lit '^'; keys Enter; sleep 0.2
+keys -N 20 BSpace; sleep 0.2
+lit '// '; keys Enter; sleep 0.2; keys a; sleep 0.2
+ok "Zero-length anchor ^ prefixes every line cleanly" '[ "$(screen | sed -n 1p)" = "  1 // foo12 bar foo34" ] && [ "$(screen | sed -n 3p)" = "  3 // c=3 d=4" ]'
+# Toggle regex off again with Alt+R.
+keys C-f; keys M-r; sleep 0.2
+ok "Second Alt+R turns regex off again" '! screen | tail -1 | grep -qF ".*"'
+keys Escape; keys C-q; sleep 0.2; keys v; sleep 0.3
+
 echo "Command-line output"
 ok "--version writes to stdout" '"$IRO" --version 2>/dev/null | grep -q "^iro "'
 ok "--help writes to stdout" '"$IRO" --help 2>/dev/null | grep -q "Aufruf:"'

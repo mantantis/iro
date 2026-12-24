@@ -65,9 +65,9 @@ pub fn generate(arena: Allocator, cfg: *const config.Config) Allocator.Error![]c
             .{ .key = .{ .de = "Alt+1 … 9", .en = "Alt+1 … 9" }, .say = .{ .de = "Direkt zum ersten bis neunten Tab.", .en = "Straight to the first to ninth tab." } },
         } },
         .{ .head = .{ .de = "Suchen und Ersetzen", .en = "Find and replace" }, .lines = &.{
-            .{ .cmd = .search, .say = .{ .de = "Suchen. iro springt schon beim Tippen zum ersten Treffer und unterstreicht alle anderen.", .en = "Find. iro jumps to the first match while you type and underlines all the others." } },
+            .{ .cmd = .search, .say = .{ .de = "Suchen. iro springt schon beim Tippen zum ersten Treffer und unterstreicht alle anderen. Alt+R schaltet Regex (.*) ein und aus.", .en = "Find. iro jumps to the first match while you type and underlines all the others. Alt+R toggles regex (.*) on and off." } },
             .{ .cmd = .search_next, .say = .{ .de = "Zum nächsten Treffer. Esc nimmt die Unterstreichung wieder weg.", .en = "To the next match. Esc removes the underlining again." } },
-            .{ .cmd = .replace, .say = .{ .de = "Suchen und ersetzen. Beispiel: überall „kitty“ durch „ghostty“ tauschen. iro fragt bei jeder Stelle: J ja, N nein, A alle übrigen.", .en = "Find and replace. Example: swap \"kitty\" for \"ghostty\" everywhere. iro asks at every match: Y yes, N no, A all the rest." } },
+            .{ .cmd = .replace, .say = .{ .de = "Suchen und ersetzen. Alt+R schaltet Regex ein (mit Gruppen \\1…\\9 im Ersatz, \\\\ für Backslash). iro fragt bei jeder Stelle: J ja, N nein, A alle übrigen.", .en = "Find and replace. Alt+R toggles regex (with capture groups \\1…\\9 in the replacement, \\\\ for a backslash). iro asks at every match: Y yes, N no, A all the rest." } },
             .{ .cmd = .goto_line, .say = .{ .de = "Zu einer Zeilennummer springen, etwa aus einer Fehlermeldung.", .en = "Jump to a line number, say from an error message." } },
         } },
         .{ .head = .{ .de = "Zeilen bearbeiten", .en = "Editing lines" }, .intro = .{ .de = "Diese vier sparen beim Basteln an Configs die meiste Tipparbeit.", .en = "These four save the most typing when you tinker with configs." }, .lines = &.{

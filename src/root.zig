@@ -30,6 +30,7 @@ pub const signals = @import("signals.zig");
 pub const health = @import("health.zig");
 pub const vim = @import("vim.zig");
 pub const cli = @import("cli.zig");
+pub const regex = @import("regex.zig");
 
 pub const Buffer = buffer.Buffer;
 pub const Pos = buffer.Pos;
@@ -63,4 +64,5 @@ test {
     _ = health;
     _ = vim;
     _ = cli;
+    _ = regex;
 }

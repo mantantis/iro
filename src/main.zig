@@ -294,6 +294,8 @@ pub const App = struct {
     pal_box: struct { x0: u16 = 0, x1: u16 = 0, y0: u16 = 0, y1: u16 = 0, x: u16 = 0, y: u16 = 0, w: u16 = 0, rows: u16 = 0 } = .{},
     search_origin: Pos = .{},
     last_search: std.ArrayList(u8) = .empty,
+    /// Interpret the search / replace pattern as a POSIX Extended Regex (`Alt+R`).
+    search_regex: bool = false,
     /// What is still pending after a successful save.
     after_save: enum { stay, quit, close } = .stay,
     /// Did the last save succeed?
@@ -317,6 +319,9 @@ pub const App = struct {
     replace_needle: std.ArrayList(u8) = .empty,
     replace_with: std.ArrayList(u8) = .empty,
     replace_count: usize = 0,
+    replace_pos: Pos = .{},
+    replace_match: ?iro.regex.Match = null,
+    replace_match_line: usize = 0,
 
     /// The file tree on the left. Only read when first shown.
     tree: ?Tree = null,
@@ -3501,11 +3506,53 @@ pub const App = struct {
         self.openPrompt(.replace_find, initial);
     }
 
-    /// Jumps to the next match from the cursor and asks whether to replace it.
-    /// If there are none left, the round is over.
+    /// Compiles a search/replace regex pattern, showing a readable error in the
+    /// status bar instead of crashing when the syntax is invalid.
+    fn compileSearchRegex(self: *App, pattern: []const u8) ?iro.regex.Regex {
+        var err_buf: [128]u8 = undefined;
+        var err_len: usize = 0;
+        return iro.regex.Regex.compileSmart(self.gpa, pattern, &err_buf, &err_len) catch |err| {
+            switch (err) {
+                error.PatternHasNewline => self.say(true, "Muster darf keinen Zeilenumbruch enthalten", "Pattern cannot contain a newline", .{}),
+                error.OutOfMemory => self.sayOom(),
+                error.InvalidPattern => {
+                    const detail = if (err_len > 0) err_buf[0..err_len] else self.pick("ungültige Syntax", "invalid syntax");
+                    self.say(true, "Ungültiges Muster: {s}", "Invalid regex: {s}", .{detail});
+                },
+            }
+            return null;
+        };
+    }
+
+    /// Advances `pos` past a zero-length regex match during step-by-step
+    /// replacement. Returns `null` past the end of the file.
+    fn advanceAfterEmpty(ed: *const Editor, pos: Pos) ?Pos {
+        const line = ed.buf.line(pos.line);
+        if (pos.col < line.len) return .{ .line = pos.line, .col = text.nextBoundary(line, pos.col) };
+        if (pos.line + 1 < ed.buf.lineCount()) return .{ .line = pos.line + 1, .col = 0 };
+        return null;
+    }
+
+    /// Jumps to the next match from `replace_pos` and asks whether to replace
+    /// it. If there are none left, the round is over.
     fn replaceNext(self: *App) void {
         const ed = &self.d.ed;
-        const hit = ed.findForward(self.replace_needle.items, ed.cursor) orelse return self.replaceDone();
+        self.replace_match = null;
+        if (self.search_regex) {
+            var re = self.compileSearchRegex(self.replace_needle.items) orelse return self.replaceDone();
+            defer re.deinit();
+            const hit = ed.findRegexForward(&re, self.replace_pos) orelse return self.replaceDone();
+            self.replace_match = hit.match;
+            self.replace_match_line = hit.range.start.line;
+            if (hit.range.start.eql(hit.range.end)) {
+                ed.setCursor(hit.range.start, false);
+            } else {
+                ed.selectRange(hit.range);
+            }
+            self.d.follow = true;
+            return self.openPrompt(.confirm_each, "");
+        }
+        const hit = ed.findForward(self.replace_needle.items, self.replace_pos) orelse return self.replaceDone();
         ed.selectRange(hit);
         self.d.follow = true;
         self.openPrompt(.confirm_each, "");
@@ -3554,6 +3601,20 @@ pub const App = struct {
         const needle = if (self.prompt) |p| p.input.items else self.last_search.items;
         if (needle.len == 0) return;
         if (from_origin) self.d.ed.setCursor(self.search_origin, false);
+        if (self.search_regex) {
+            var re = self.compileSearchRegex(needle) orelse {
+                self.d.ed.clearSelection();
+                return;
+            };
+            defer re.deinit();
+            if (self.d.ed.findRegexAndSelect(&re, forward, !from_origin)) {
+                self.msg_len = 0;
+            } else {
+                self.say(true, "Nicht gefunden: {s}", "Not found: {s}", .{needle});
+            }
+            self.d.follow = true;
+            return;
+        }
         if (self.d.ed.findAndSelect(needle, forward)) {
             self.msg_len = 0;
         } else {
@@ -3729,16 +3790,46 @@ pub const App = struct {
             .confirm_each => {
                 const ed = &self.d.ed;
                 if (self.yes(key) or cp == Key.enter) {
+                    if (self.search_regex) {
+                        if (self.replace_match) |m| {
+                            const line = ed.buf.line(self.replace_match_line);
+                            const expanded = iro.regex.expandReplacement(self.gpa, line, m, self.replace_with.items) catch {
+                                self.sayOom();
+                                return self.replaceDone();
+                            };
+                            defer self.gpa.free(expanded);
+                            const empty = m.start == m.end;
+                            if (empty) ed.setCursor(.{ .line = self.replace_match_line, .col = m.start }, false);
+                            self.insertPasted(expanded);
+                            self.replace_count += 1;
+                            if (empty) {
+                                self.replace_pos = advanceAfterEmpty(ed, ed.cursor) orelse return self.replaceDone();
+                            } else {
+                                self.replace_pos = ed.cursor;
+                            }
+                            return self.replaceNext();
+                        }
+                    }
                     self.insertPasted(self.replace_with.items);
                     self.replace_count += 1;
+                    self.replace_pos = ed.cursor;
                     self.replaceNext();
                 } else if (letter(key, 'n')) {
-                    if (ed.selection()) |sel| ed.setCursor(sel.end, false);
+                    if (ed.selection()) |sel| {
+                        ed.setCursor(sel.end, false);
+                        self.replace_pos = sel.end;
+                    } else {
+                        self.replace_pos = advanceAfterEmpty(ed, ed.cursor) orelse return self.replaceDone();
+                    }
                     self.replaceNext();
                 } else if (letter(key, 'a')) {
                     const from = if (ed.selection()) |sel| sel.start else ed.cursor;
                     ed.clearSelection();
-                    const n = ed.replaceFrom(self.replace_needle.items, self.replace_with.items, from) catch 0;
+                    const n: usize = if (self.search_regex) blk: {
+                        var re = self.compileSearchRegex(self.replace_needle.items) orelse break :blk 0;
+                        defer re.deinit();
+                        break :blk ed.replaceRegexFrom(&re, self.replace_with.items, from) catch 0;
+                    } else ed.replaceFrom(self.replace_needle.items, self.replace_with.items, from) catch 0;
                     self.replace_count += n;
                     self.replaceDone();
                 } else if (cp == Key.escape) {
@@ -3807,6 +3898,10 @@ pub const App = struct {
                 },
                 .replace_find => {
                     if (p.input.items.len == 0) return;
+                    if (self.search_regex) {
+                        var re = self.compileSearchRegex(p.input.items) orelse return;
+                        re.deinit();
+                    }
                     self.replace_needle.clearRetainingCapacity();
                     self.replace_needle.appendSlice(self.gpa, p.input.items) catch return;
                     self.rememberSearch();
@@ -3819,6 +3914,7 @@ pub const App = struct {
                     self.replace_count = 0;
                     // A selected match under the cursor counts too.
                     if (self.d.ed.selection()) |sel| self.d.ed.setCursor(sel.start, false);
+                    self.replace_pos = self.d.ed.cursor;
                     self.replaceNext();
                 },
                 .goto_line => {
@@ -3838,6 +3934,12 @@ pub const App = struct {
                 },
                 else => {},
             }
+            return;
+        }
+        if ((kind == .search or kind == .replace_find) and (key.matches('r', .{ .alt = true }) or key.matches('R', .{ .alt = true }))) {
+            self.search_regex = !self.search_regex;
+            self.msg_len = 0;
+            if (p.input.items.len > 0) self.runSearch(true, true);
             return;
         }
         if ((kind == .search or kind == .replace_find) and (cp == Key.down or cp == Key.f3 or cp == Key.up)) {
@@ -4180,6 +4282,7 @@ pub const App = struct {
                     defer self.gpa.free(w);
                     const trimmed = std.mem.trim(u8, w, " \t");
                     if (trimmed.len > 0) {
+                        self.search_regex = false;
                         self.last_search.clearRetainingCapacity();
                         self.last_search.appendSlice(self.gpa, trimmed) catch {};
                         self.show_hits = true;
@@ -4901,7 +5004,7 @@ const usage_de =
     \\  Strg+C/X/V  kopieren, ausschneiden, einfügen
     \\              (ohne Markierung: die ganze Zeile)
     \\  Strg+A  alles markieren    Shift+Pfeile  markieren
-    \\  Strg+R  suchen und ersetzen (jede Stelle einzeln oder alle)
+    \\  Strg+R  suchen und ersetzen (Alt+R im Suchfeld: Regex .*, \1…\9)
     \\  Strg+K  Kommentar ein/aus      Strg+D  Zeile verdoppeln
     \\  Alt+Hoch/Runter  Zeile verschieben
     \\  Tab / Shift+Tab  markierte Zeilen ein- und ausrücken
@@ -4952,7 +5055,7 @@ const usage_en =
     \\  Ctrl+C/X/V  copy, cut, paste
     \\              (without a selection: the whole line)
     \\  Ctrl+A  select all         Shift+Arrows  select
-    \\  Ctrl+R  find and replace (one by one or all at once)
+    \\  Ctrl+R  find and replace (Alt+R in the prompt: regex .*, \1…\9)
     \\  Ctrl+K  toggle comment         Ctrl+D  duplicate line
     \\  Alt+Up/Down  move line
     \\  Tab / Shift+Tab  indent / outdent selected lines

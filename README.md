@@ -131,8 +131,9 @@ nothing to install, nothing to update, no config archaeology after a year away.
 
 ## Features at a glance
 
-- **Editing:** word-wise undo/redo, find and replace, word completion, soft wrap,
-  toggle comment, indent/outdent, duplicate and move lines, multiple tabs, split view.
+- **Editing:** word-wise undo/redo, find and replace (including POSIX-ERE regex
+  with `Alt+R` and `\1…\9` backreferences), word completion, soft wrap, toggle
+  comment, indent/outdent, duplicate and move lines, multiple tabs, split view.
 - **Optional Vim mode** (`vim_mode = true` or Esc → Settings): modeless by default,
   modal on demand — Normal, Insert and Visual (`v`/`V`) modes with `hjkl`,
   word/line/file motions, counts, `dd`/`yy`/`p`, `>>`/`<<`, text objects (`ciw`,
@@ -179,7 +180,7 @@ its crash backup stays in RAM, in case the pipe carried a secret.
 | Alt+R | earlier versions of this file |
 | Ctrl+O / Ctrl+P / Alt+Z | find file / command palette / folder from zoxide |
 | Ctrl+B | file tree (inside: Backspace up, N new file, O new folder, F2 rename, Del trash) |
-| Ctrl+F / F3 / Ctrl+R | find / find next / find and replace |
+| Ctrl+F / F3 / Ctrl+R | find / find next / find and replace (`Alt+R` toggles regex `.*` with `\1…\9`) |
 | Ctrl+K / Ctrl+D | toggle comment / duplicate line |
 | Alt+Up / Alt+Down | move line |
 | Ctrl+Z / Ctrl+Y | undo / redo |

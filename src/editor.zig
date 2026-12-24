@@ -14,6 +14,7 @@ const std = @import("std");
 const Allocator = std.mem.Allocator;
 const buffer = @import("buffer.zig");
 const text = @import("text.zig");
+const regex = @import("regex.zig");
 
 pub const Buffer = buffer.Buffer;
 pub const Pos = buffer.Pos;
@@ -1368,6 +1369,144 @@ pub const Editor = struct {
         self.cursor = hit.end;
         return true;
     }
+
+    pub const RegexHit = struct {
+        range: Range,
+        match: regex.Match,
+    };
+
+    /// Searches for a compiled POSIX-ERE pattern from `from`, wrapping around
+    /// at file ends. Matches stay within a single line.
+    pub fn findRegex(self: *const Editor, re: *const regex.Regex, from: Pos, forward: bool) ?RegexHit {
+        const n = self.buf.lineCount();
+        const start = self.buf.clamp(from);
+        var step: usize = 0;
+        while (step <= n) : (step += 1) {
+            const line = if (forward) (start.line + step) % n else (start.line + n - (step % n)) % n;
+            const l = self.buf.line(line);
+            const found: ?regex.Match = if (forward) blk: {
+                if (step == 0) break :blk re.findFirstFrom(self.gpa, l, start.col);
+                if (step == n) break :blk re.findFirstBefore(self.gpa, l, start.col);
+                break :blk re.findFirstFrom(self.gpa, l, 0);
+            } else blk: {
+                if (step == 0) break :blk re.findLastBefore(self.gpa, l, start.col);
+                if (step == n) break :blk re.findLastFrom(self.gpa, l, start.col);
+                break :blk re.findLastFrom(self.gpa, l, 0);
+            };
+            if (found) |m| {
+                return .{
+                    .range = .{
+                        .start = .{ .line = line, .col = m.start },
+                        .end = .{ .line = line, .col = m.end },
+                    },
+                    .match = m,
+                };
+            }
+        }
+        return null;
+    }
+
+    /// Searches for `re` from `from` to the end of the file without wrapping.
+    pub fn findRegexForward(self: *const Editor, re: *const regex.Regex, from: Pos) ?RegexHit {
+        const n = self.buf.lineCount();
+        const start = self.buf.clamp(from);
+        var line = start.line;
+        while (line < n) : (line += 1) {
+            const l = self.buf.line(line);
+            const min_col: usize = if (line == start.line) start.col else 0;
+            if (re.findFirstFrom(self.gpa, l, min_col)) |m| {
+                return .{
+                    .range = .{
+                        .start = .{ .line = line, .col = m.start },
+                        .end = .{ .line = line, .col = m.end },
+                    },
+                    .match = m,
+                };
+            }
+        }
+        return null;
+    }
+
+    /// Advances `pos` by one character (or onto the next/previous line) when
+    /// stepping past a zero-length regex match (`^`, `$`, `a*`).
+    fn stepPos(self: *const Editor, pos: Pos, forward: bool) Pos {
+        const n = self.buf.lineCount();
+        const p = self.buf.clamp(pos);
+        const l = self.buf.line(p.line);
+        if (forward) {
+            if (p.col < l.len) return .{ .line = p.line, .col = text.nextBoundary(l, p.col) };
+            return .{ .line = (p.line + 1) % n, .col = 0 };
+        }
+        if (p.col > 0) return .{ .line = p.line, .col = text.prevBoundary(l, p.col) };
+        const prev_line = (p.line + n - 1) % n;
+        return .{ .line = prev_line, .col = self.buf.line(prev_line).len };
+    }
+
+    /// Jumps to the next regex match and selects it. When `advance_empty` is
+    /// true and the cursor sits on a zero-length match with no selection, moves
+    /// past it so repeated Next/Prev steps keep moving.
+    pub fn findRegexAndSelect(self: *Editor, re: *const regex.Regex, forward: bool, advance_empty: bool) bool {
+        var from = self.cursor;
+        if (self.selection()) |sel| {
+            from = if (forward) sel.end else sel.start;
+        } else if (advance_empty) {
+            const l = self.buf.line(from.line);
+            if (re.findFirstFrom(self.gpa, l, from.col)) |m| {
+                if (m.start == from.col and m.end == from.col) {
+                    from = self.stepPos(from, forward);
+                }
+            }
+        }
+        const hit = self.findRegex(re, from, forward) orelse return false;
+        self.merge = .none;
+        self.goal = null;
+        if (hit.range.start.eql(hit.range.end)) {
+            self.anchor = null;
+            self.cursor = hit.range.start;
+        } else {
+            self.anchor = hit.range.start;
+            self.cursor = hit.range.end;
+        }
+        return true;
+    }
+
+    /// Replaces every regex match from `from` to the end of the file in a
+    /// single undo step, expanding `\0`..`\9` and `\\` in `template`.
+    pub fn replaceRegexFrom(self: *Editor, re: *const regex.Regex, template: []const u8, from: Pos) Error!usize {
+        if (!std.unicode.utf8ValidateSlice(template)) return error.InvalidUtf8;
+        if (std.mem.indexOfAny(u8, template, "\r\n") != null) return error.InvalidUtf8;
+        const group = self.newGroup(.none);
+        const mark = self.undo_stack.items.len;
+        errdefer self.rollbackTo(mark);
+        self.goal = null;
+        const cursor_before = self.cursor;
+        var count: usize = 0;
+        var pos: Pos = self.buf.clamp(from);
+        while (self.findRegexForward(re, pos)) |hit| {
+            const expanded = try regex.expandReplacement(self.gpa, self.buf.line(hit.range.start.line), hit.match, template);
+            defer self.gpa.free(expanded);
+            try self.applyDelete(group, hit.range.start, hit.range.end);
+            pos = try self.applyInsert(group, hit.range.start, expanded);
+            count += 1;
+            if (hit.range.start.col == hit.range.end.col) {
+                const cur_line = self.buf.line(pos.line);
+                if (pos.col < cur_line.len) {
+                    pos.col = text.nextBoundary(cur_line, pos.col);
+                } else if (pos.line + 1 < self.buf.lineCount()) {
+                    pos = .{ .line = pos.line + 1, .col = 0 };
+                } else {
+                    break;
+                }
+            }
+        }
+        if (count > 0) {
+            self.anchor = null;
+            var c = self.buf.clamp(cursor_before);
+            c.col = text.snap(self.buf.line(c.line), c.col);
+            self.cursor = c;
+        }
+        return count;
+    }
 };
 
 /// Next match of `needle` in a single line from byte `from`. Same rule as the
@@ -2123,6 +2262,57 @@ test "searching on from a selected match moves to the next one or stays" {
     try testing.expectEqual(Pos{ .line = 0, .col = 2 }, one.anchor.?);
     try testing.expect(one.findAndSelect("only", false));
     try testing.expectEqual(Pos{ .line = 0, .col = 2 }, one.anchor.?);
+}
+
+test "regex search forward, backward, wrapping and zero-length stepping" {
+    var ed = try makeEditor("foo12 bar\nbaz34 foo56");
+    defer ed.deinit();
+    var re = try regex.Regex.compileSmart(testing.allocator, "foo[0-9]+", null, null);
+    defer re.deinit();
+    try testing.expect(ed.findRegexAndSelect(&re, true, false));
+    try testing.expectEqual(Pos{ .line = 0, .col = 5 }, ed.cursor);
+    try testing.expect(ed.findRegexAndSelect(&re, true, true));
+    try testing.expectEqual(Pos{ .line = 1, .col = 11 }, ed.cursor);
+    // Wraps around forward and backward.
+    try testing.expect(ed.findRegexAndSelect(&re, true, true));
+    try testing.expectEqual(Pos{ .line = 0, .col = 5 }, ed.cursor);
+    try testing.expect(ed.findRegexAndSelect(&re, false, true));
+    try testing.expectEqual(Pos{ .line = 1, .col = 11 }, ed.cursor);
+
+    // Zero-length anchor `^` advances line by line instead of sticking.
+    var bol = try regex.Regex.compileSmart(testing.allocator, "^", null, null);
+    defer bol.deinit();
+    ed.setCursor(.{ .line = 0, .col = 0 }, false);
+    try testing.expect(ed.findRegexAndSelect(&bol, true, false));
+    try testing.expectEqual(Pos{ .line = 0, .col = 0 }, ed.cursor);
+    try testing.expect(ed.findRegexAndSelect(&bol, true, true));
+    try testing.expectEqual(Pos{ .line = 1, .col = 0 }, ed.cursor);
+    try testing.expect(ed.findRegexAndSelect(&bol, true, true));
+    try testing.expectEqual(Pos{ .line = 0, .col = 0 }, ed.cursor);
+}
+
+test "regex replace with backreferences, anchors and single undo" {
+    var ed = try makeEditor("a=1 b=2\nc=3");
+    defer ed.deinit();
+    var re = try regex.Regex.compileSmart(testing.allocator, "([a-z]+)=([0-9]+)", null, null);
+    defer re.deinit();
+    const n = try ed.replaceRegexFrom(&re, "\\2:\\1", .{});
+    try testing.expectEqual(@as(usize, 3), n);
+    try expectContent(&ed, "1:a 2:b\n3:c");
+    // One undo takes back all replacements at once.
+    try testing.expect(try ed.undo());
+    try expectContent(&ed, "a=1 b=2\nc=3");
+
+    // Prefix every line via `^` and suffix via `$` without looping forever.
+    var bol = try regex.Regex.compileSmart(testing.allocator, "^", null, null);
+    defer bol.deinit();
+    try testing.expectEqual(@as(usize, 2), try ed.replaceRegexFrom(&bol, "// ", .{}));
+    try expectContent(&ed, "// a=1 b=2\n// c=3");
+
+    var eol = try regex.Regex.compileSmart(testing.allocator, "$", null, null);
+    defer eol.deinit();
+    try testing.expectEqual(@as(usize, 2), try ed.replaceRegexFrom(&eol, ";", .{}));
+    try expectContent(&ed, "// a=1 b=2;\n// c=3;");
 }
 
 test "word jumps and double click stay fast on a very long line" {

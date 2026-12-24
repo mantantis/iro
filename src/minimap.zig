@@ -13,6 +13,7 @@ const Allocator = std.mem.Allocator;
 const Buffer = @import("buffer.zig").Buffer;
 const editor = @import("editor.zig");
 const gitdiff = @import("gitdiff.zig");
+const regex = @import("regex.zig");
 const text = @import("text.zig");
 
 pub const width: usize = 6;
@@ -83,6 +84,7 @@ pub fn compute(
     cursor_line: usize,
     git_marks: []const gitdiff.Mark,
     needle: []const u8,
+    re: ?*const regex.Regex,
 ) Allocator.Error![]Row {
     const rows = try arena.alloc(Row, text_h);
     if (text_h == 0) return rows;
@@ -90,7 +92,8 @@ pub fn compute(
     const n = buf.lineCount();
     const total_dots_h = text_h * 4;
     const view_end = @min(n, top_line + text_h);
-    const scan_all_needle = n <= 10_000;
+    const has_search = re != null or needle.len > 0;
+    const scan_all_needle = if (re != null) n <= 4_000 else n <= 10_000;
 
     for (rows, 0..) |*row, r| {
         var masks: [width]u8 = @splat(0);
@@ -134,16 +137,16 @@ pub fn compute(
                 while (li < s_end) : (li += step) {
                     const line = buf.line(li);
                     scanLineDots(line, tab_width, dy, &masks);
-                    if (!scan_all_needle and needle.len > 0 and kindRank(kind) < kindRank(.search_hit)) {
-                        if (editor.findInLine(line, needle, 0) != null) promoteKind(&kind, .search_hit);
+                    if (!scan_all_needle and has_search and kindRank(kind) < kindRank(.search_hit)) {
+                        if (lineMatches(arena, line, needle, re)) promoteKind(&kind, .search_hit);
                     }
                 }
             }
 
-            if (scan_all_needle and needle.len > 0 and kindRank(kind) < kindRank(.search_hit)) {
+            if (scan_all_needle and has_search and kindRank(kind) < kindRank(.search_hit)) {
                 var li = row_start;
                 while (li < row_end) : (li += 1) {
-                    if (editor.findInLine(buf.line(li), needle, 0) != null) {
+                    if (lineMatches(arena, buf.line(li), needle, re)) {
                         promoteKind(&kind, .search_hit);
                         break;
                     }
@@ -159,6 +162,11 @@ pub fn compute(
     }
 
     return rows;
+}
+
+fn lineMatches(arena: Allocator, line: []const u8, needle: []const u8, re: ?*const regex.Regex) bool {
+    if (re) |r| return r.findFirstFrom(arena, line, 0) != null;
+    return editor.findInLine(line, needle, 0) != null;
 }
 
 /// Converts a clicked minimap row into the matching `top_line` (centres the
@@ -206,7 +214,7 @@ test "minimap renders silhouette, viewport and priorities" {
     marks[6] = .added; // same line as the cursor -> cursor wins
     marks[8] = .changed;
 
-    const rows = try compute(arena, &buf, 4, 0, 5, 6, &marks, "treffer");
+    const rows = try compute(arena, &buf, 4, 0, 5, 6, &marks, "treffer", null);
     try std.testing.expectEqual(@as(usize, 5), rows.len);
 
     // Minimap row 0 covers document lines 0..3 (all inside viewport 0..5).
@@ -248,7 +256,7 @@ test "minimap scales long files and maps clicks centred" {
     var buf = try Buffer.fromBytes(gpa, raw.items);
     defer buf.deinit();
 
-    const rows = try compute(arena, &buf, 4, 190, 20, 10, &.{}, "Suchwort");
+    const rows = try compute(arena, &buf, 4, 190, 20, 10, &.{}, "Suchwort", null);
     try std.testing.expectEqual(@as(usize, 20), rows.len);
     // Row 10 (middle of 20) maps to around line 200 -> search match and
     // viewport.
@@ -256,6 +264,12 @@ test "minimap scales long files and maps clicks centred" {
     try std.testing.expectEqual(RowKind.search_hit, rows[10].kind);
     // Row 0 covers about 0..20 -> cursor on line 10.
     try std.testing.expectEqual(RowKind.cursor, rows[0].kind);
+
+    // Regex search hits light up the same row.
+    var re = try regex.Regex.compileSmart(gpa, "such[a-z]+", null, null);
+    defer re.deinit();
+    const re_rows = try compute(arena, &buf, 4, 190, 20, 10, &.{}, "", &re);
+    try std.testing.expectEqual(RowKind.search_hit, re_rows[10].kind);
 
     // Mouse jumps
     try std.testing.expectEqual(@as(usize, 0), targetTopLine(0, 20, 400));
