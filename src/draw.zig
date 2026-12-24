@@ -1922,10 +1922,14 @@ fn drawStatus(self: *App, win: vaxis.Window, arena: Allocator) void {
     } else blk: {
         const enc_wide: []const u8 = if (self.d.meta.encoding != .utf8)
             fmtL(self, arena, "  ·  {s} (Nur Lesen)", "  ·  {s} (Read-only)", .{self.d.meta.encoding.label()})
+        else if (self.d.view_only)
+            ui(self, "  ·  Nur Lesen", "  ·  Read-only")
         else
             "";
         const enc_short: []const u8 = if (self.d.meta.encoding != .utf8)
             std.fmt.allocPrint(arena, "  ·  {s}", .{self.d.meta.encoding.label()}) catch ""
+        else if (self.d.view_only)
+            "  ·  RO"
         else
             "";
         const candidates = [_][]const u8{

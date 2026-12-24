@@ -7,6 +7,7 @@ All notable changes to iro are documented here. The format follows
 ## [Unreleased]
 
 ### Added
+- Read-only view mode (`iro -v` / `--view`): opens files or piped input read-only without acquiring a file lock, so configs can be inspected safely.
 - Regex find and replace (`Alt+R` in the find or replace prompt toggles POSIX Extended Regular Expressions, shown as a `.*` badge). Replacements expand capture groups `\1`..`\9` (plus `\0` for the whole match and `\\` for a literal backslash) for both single matches and "All", and invalid patterns report an error instead of crashing.
 - Non-UTF-8 text files (Latin-1 / Windows-1252) now open read-only with a warning instead of being refused, so legacy configs and logs stay readable; Ctrl+S converts and saves them as UTF-8 after confirming (with the original kept in local history), and F12 saves a UTF-8 copy. True binary files (NUL bytes, UTF-16 BOMs or heavy control bytes) are still refused.
 

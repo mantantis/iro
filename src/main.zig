@@ -148,8 +148,10 @@ pub const Doc = struct {
     path: ?[]u8 = null,
     /// Fixed name for a tab without a file (the help page).
     title: ?[]const u8 = null,
-    /// Read-only: nothing in it can be changed (the help page).
+    /// Read-only: nothing in it can be changed (the help page, --view, etc.).
     read_only: bool = false,
+    /// Explicitly opened read-only via `-v` / `--view`.
+    view_only: bool = false,
 
     top_line: usize = 0,
     /// With soft wrap: the view starts this many rows into `top_line`. Only
@@ -972,8 +974,12 @@ pub const App = struct {
 
     // ───────────── Help page ─────────────
 
+    fn sayViewOnly(self: *App) void {
+        self.say(false, "Nur zum Lesen (--view)", "Read-only (--view)", .{});
+    }
+
     fn encodingReadOnly(self: *const App) bool {
-        return self.d.read_only and self.d.foreign == null and self.d.meta.encoding != .utf8;
+        return self.d.read_only and !self.d.view_only and self.d.foreign == null and self.d.meta.encoding != .utf8;
     }
 
     fn sayEncodingReadOnly(self: *App) void {
@@ -981,9 +987,9 @@ pub const App = struct {
         self.say(true, "Nur zum Lesen ({s}, kein UTF-8). {s} wandelt in UTF-8 um.", "Read-only ({s}, not UTF-8). {s} converts to UTF-8.", .{ enc, self.cfg.keyLabel(.save) });
     }
 
-    /// Blocks saving for tabs that must never be written (help page, another
-    /// iro holds the lock). Non-UTF-8 files may still be saved after explicit
-    /// confirmation to convert to UTF-8.
+    /// Blocks saving for tabs that must never be written (help page, `--view`,
+    /// another iro holds the lock). Non-UTF-8 files may still be saved after
+    /// explicit confirmation to convert to UTF-8.
     fn saveLocked(self: *App) bool {
         if (self.encodingReadOnly()) return false;
         return self.locked();
@@ -995,6 +1001,10 @@ pub const App = struct {
         if (!self.d.read_only) return false;
         if (self.d.foreign != null) {
             self.sayForeign();
+            return true;
+        }
+        if (self.d.view_only) {
+            self.sayViewOnly();
             return true;
         }
         if (self.d.meta.encoding != .utf8) {
@@ -1121,6 +1131,10 @@ pub const App = struct {
         d.unlock(self.gpa);
         d.foreign = null;
         const file = d.path orelse return;
+        if (d.view_only) {
+            d.read_only = true;
+            return;
+        }
         d.read_only = d.meta.encoding != .utf8;
         var dir_buf: [Io.Dir.max_path_bytes]u8 = undefined;
         const state_dir = self.statePath(&dir_buf, "swap") orelse return;
@@ -1579,6 +1593,8 @@ pub const App = struct {
             self.sayOutside(outside, self.d);
         } else if (self.d.foreign != null) {
             self.sayForeign();
+        } else if (self.d.view_only) {
+            self.sayViewOnly();
         } else if (self.d.meta.encoding != .utf8) {
             self.sayEncodingReadOnly();
         }
@@ -2580,7 +2596,7 @@ pub const App = struct {
         if (std.mem.eql(u8, txt, mine)) {
             // Only the time stamp moved (touch, a save without changes).
             d.meta = loaded.meta;
-            d.read_only = d.foreign != null or d.meta.encoding != .utf8;
+            d.read_only = d.view_only or d.foreign != null or d.meta.encoding != .utf8;
             d.ed.markSaved();
             return .same;
         }
@@ -2589,7 +2605,7 @@ pub const App = struct {
         d.ed.setCursor(at, false);
         d.ed.markSaved();
         d.meta = loaded.meta;
-        d.read_only = d.foreign != null or d.meta.encoding != .utf8;
+        d.read_only = d.view_only or d.foreign != null or d.meta.encoding != .utf8;
         self.loadGitBase(d);
         return .replaced;
     }
@@ -5031,6 +5047,7 @@ const usage_de =
     \\  Tabs:   Strg+N neu     Strg+W schließen
     \\          Strg+Bild auf/ab wechseln        Alt+1…9 direkt
     \\
+    \\  -v, --view nur zum Lesen öffnen (keine Änderungen, kein Lock)
     \\  --blade    in Blade starten (sonst: Datei → Blade, Ordner → Forge)
     \\  --forge    in Forge starten
     \\  --health   Systemcheck: Config, Terminal und optionale Werkzeuge prüfen
@@ -5082,6 +5099,7 @@ const usage_en =
     \\  Tabs:   Ctrl+N new     Ctrl+W close
     \\          Ctrl+PgUp/PgDn switch          Alt+1…9 direct
     \\
+    \\  -v, --view open read-only (no edits, no file lock)
     \\  --blade    start in Blade (otherwise: file → Blade, folder → Forge)
     \\  --forge    start in Forge
     \\  --health   health check: inspect config, terminal and optional helpers
@@ -5160,6 +5178,7 @@ pub fn main(init: std.process.Init) !void {
     var file_args: std.ArrayList(FileArg) = .empty;
     defer file_args.deinit(gpa);
     var cli_gear: ?config.Gear = null;
+    var cli_view = false;
     // `+LINE[,COLUMN]` applies to the next file, as in nano and vim.
     var pending_target: ?iro.cli.Target = null;
     // After `--`, every argument is a file name, even `+42` or `--help`.
@@ -5190,6 +5209,8 @@ pub fn main(init: std.process.Init) !void {
             cli_gear = .blade;
         } else if (std.mem.eql(u8, a, "--forge")) {
             cli_gear = .forge;
+        } else if (std.mem.eql(u8, a, "-v") or std.mem.eql(u8, a, "--view")) {
+            cli_view = true;
         } else if (std.mem.eql(u8, a, "--help") or std.mem.eql(u8, a, "-h")) {
             try writeStdout(io, if (sys_lang == .en) usage_en else usage_de);
             return;
@@ -5210,8 +5231,14 @@ pub fn main(init: std.process.Init) !void {
             // A second `-` finds nothing left to read.
             if (stdin_read) continue;
             stdin_read = true;
-            try docs.append(gpa, try loadStdin(gpa, io, sys_lang));
-            if (file_arg.target) |t| moveToTarget(docs.items[docs.items.len - 1], t);
+            const doc = try loadStdin(gpa, io, sys_lang);
+            if (cli_view) {
+                doc.view_only = true;
+                doc.read_only = true;
+                doc.ed.markSaved();
+            }
+            try docs.append(gpa, doc);
+            if (file_arg.target) |t| moveToTarget(doc, t);
             continue;
         }
         var arg = file_arg.name;
@@ -5240,6 +5267,10 @@ pub fn main(init: std.process.Init) !void {
         }
         if (fileio.load(gpa, io, Io.Dir.cwd(), path)) |loaded| {
             const doc = try Doc.create(gpa, Editor.fromBuffer(gpa, loaded.buf), loaded.meta, path);
+            if (cli_view) {
+                doc.view_only = true;
+                doc.read_only = true;
+            }
             try docs.append(gpa, doc);
             if (target) |t| moveToTarget(doc, t);
         } else |err| switch (err) {

@@ -1099,5 +1099,17 @@ ok "--version writes to stdout" '"$IRO" --version 2>/dev/null | grep -q "^iro "'
 ok "--help writes to stdout" '"$IRO" --help 2>/dev/null | grep -q "Aufruf:"'
 ok "-h writes English usage to stdout" 'LANG=en_US.UTF-8 "$IRO" -h 2>/dev/null | grep -q "Usage:"'
 
+echo "Read-only start (-v / --view)"
+printf 'unveraendert\n' > "$E/view.txt"
+startin "-v view.txt"
+ok "-v opens read-only and shows notice" 'screen | sed -n 1p | grep -q "^  1 unveraendert" && screen | tail -1 | grep -q "Nur zum Lesen (--view)"'
+lit 'X'; keys C-s; sleep 0.2
+ok "Typing and Ctrl+S are blocked in --view" '[ "$(screen | sed -n 1p)" = "  1 unveraendert" ] && [ "$(cat "$E/view.txt")" = "unveraendert" ]'
+ok "No lock file taken in --view" '[ -z "$(ls "$XDG_STATE_HOME/iro/swap"/*.lock 2>/dev/null)" ]'
+keys C-q; sleep 0.3
+startin "--view view.txt"
+ok "--view works identically to -v" 'screen | tail -1 | grep -q "Nur zum Lesen (--view)"'
+keys C-q; sleep 0.3
+
 echo
 if [ "$fails" -eq 0 ]; then echo "All checks passed."; else echo "$fails check(s) failed."; exit 1; fi
