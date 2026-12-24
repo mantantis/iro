@@ -591,7 +591,28 @@ pub const App = struct {
     // ───────────── Syntax colours ─────────────
 
     fn detectLang(self: *App) void {
-        self.d.lang = if (self.d.path) |p| syntax.detect(p, self.d.ed.buf.line(0)) else null;
+        if (self.d.path == null and self.d.title != null) return;
+        const buf = &self.d.ed.buf;
+        var lang = syntax.detect(self.d.path orelse "", buf.line(0));
+        if (lang == null and self.d.path == null) {
+            // Piped input has no file name: inspect the first lines for a diff
+            // header (`git show`), systemd section (`systemctl cat`) or JSON.
+            const limit = @min(buf.lineCount(), 32);
+            var i: usize = 0;
+            while (i < limit) : (i += 1) {
+                const l = buf.line(i);
+                if (std.mem.startsWith(u8, l, "diff --git ")) {
+                    lang = syntax.detect("", l);
+                    break;
+                }
+                const trimmed = std.mem.trim(u8, l, " \t");
+                if (trimmed.len > 0 and i > 0) {
+                    lang = syntax.detect("", trimmed);
+                    if (lang != null) break;
+                }
+            }
+        }
+        self.d.lang = lang;
         self.d.syn_valid = 0;
     }
 

@@ -363,6 +363,15 @@ pub fn detect(path: []const u8, first_line: []const u8) ?*const Lang {
     }
     if (std.mem.startsWith(u8, first_line, "diff --git ") or std.mem.startsWith(u8, first_line, "--- ")) return langNamed("Diff");
     if (std.mem.startsWith(u8, first_line, "<?xml") or std.ascii.startsWithIgnoreCase(first_line, "<!doctype html")) return langNamed("HTML");
+    const trimmed = std.mem.trim(u8, first_line, " \t");
+    if (std.mem.eql(u8, trimmed, "---")) return langNamed("YAML");
+    if (std.mem.eql(u8, trimmed, "{") or std.mem.eql(u8, trimmed, "[") or
+        std.mem.startsWith(u8, trimmed, "{\"") or std.mem.startsWith(u8, trimmed, "[{\""))
+        return langNamed("JSON");
+    if (std.mem.eql(u8, trimmed, "[Unit]") or std.mem.eql(u8, trimmed, "[Service]") or
+        std.mem.eql(u8, trimmed, "[Timer]") or std.mem.eql(u8, trimmed, "[Socket]") or
+        std.mem.eql(u8, trimmed, "[Install]"))
+        return langNamed("Config");
     return null;
 }
 
@@ -766,6 +775,12 @@ test "new languages are detected" {
     try testing.expectEqualStrings("Diff", detect("aenderung.patch", "").?.name);
     try testing.expectEqualStrings("Diff", detect("ohne-endung", "diff --git a/x b/x").?.name);
     try testing.expectEqualStrings("Ruby", detect("skript", "#!/usr/bin/env ruby").?.name);
+    try testing.expectEqualStrings("JSON", detect("", "{\"ok\": true}").?.name);
+    try testing.expectEqualStrings("JSON", detect("", "{").?.name);
+    try testing.expectEqualStrings("YAML", detect("", "---").?.name);
+    try testing.expectEqualStrings("Config", detect("", "[Unit]").?.name);
+    try testing.expectEqualStrings("Shell", detect("", "#!/usr/bin/env bash").?.name);
+    try testing.expect(detect("", "plain text") == null);
 }
 
 test "SQL: keywords in any case" {

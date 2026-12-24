@@ -1021,6 +1021,12 @@ ok "Binary piped input is refused" 'screen | grep -q "Binärdaten"'
 startpipe "printf 'Gr\\366\\337e\\n'" "-"
 ok "Latin-1 piped input opens readable and read-only" 'screen | sed -n 1p | grep -q "^  1 Größe" && screen | tail -1 | grep -q "Latin-1"'
 keys C-q; sleep 0.2; keys v; sleep 0.3
+startpipe "printf '{\"ok\": true}\\n'" "-"
+ok "Piped JSON gets JSON syntax highlighting" 'screen | tail -1 | grep -q "·  JSON"'
+keys C-q; sleep 0.2; keys v; sleep 0.3
+startpipe "printf 'commit 1234\\n\\ndiff --git a/x b/x\\n+hi\\n'" "-"
+ok "Piped git show output gets Diff syntax highlighting" 'screen | tail -1 | grep -q "·  Diff"'
+keys C-q; sleep 0.2; keys v; sleep 0.3
 startin "-"
 ok "Without a pipe, - explains itself" 'screen | grep -q "nichts zum Lesen"'
 
