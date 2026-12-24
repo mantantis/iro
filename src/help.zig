@@ -69,6 +69,7 @@ pub fn generate(arena: Allocator, cfg: *const config.Config) Allocator.Error![]c
             .{ .cmd = .search_next, .say = .{ .de = "Zum nächsten Treffer. Esc nimmt die Unterstreichung wieder weg.", .en = "To the next match. Esc removes the underlining again." } },
             .{ .cmd = .replace, .say = .{ .de = "Suchen und ersetzen. Alt+R schaltet Regex ein (mit Gruppen \\1…\\9 im Ersatz, \\\\ für Backslash). iro fragt bei jeder Stelle: J ja, N nein, A alle übrigen.", .en = "Find and replace. Alt+R toggles regex (with capture groups \\1…\\9 in the replacement, \\\\ for a backslash). iro asks at every match: Y yes, N no, A all the rest." } },
             .{ .cmd = .goto_line, .say = .{ .de = "Zu einer Zeilennummer springen, etwa aus einer Fehlermeldung.", .en = "Jump to a line number, say from an error message." } },
+            .{ .cmd = .matching_bracket, .say = .{ .de = "Zur passenden Gegenklammer springen — (), [] oder {}.", .en = "Jump to the matching bracket — (), [] or {}." } },
         } },
         .{ .head = .{ .de = "Zeilen bearbeiten", .en = "Editing lines" }, .intro = .{ .de = "Diese vier sparen beim Basteln an Configs die meiste Tipparbeit.", .en = "These four save the most typing when you tinker with configs." }, .lines = &.{
             .{ .cmd = .comment, .say = .{ .de = "Kommentar ein/aus. Schaltet eine Zeile (oder alle markierten) ab, ohne sie zu löschen. Nochmal drücken schaltet sie wieder an.", .en = "Toggle comment. Switches a line (or all selected ones) off without deleting it. Press again to switch it back on." } },

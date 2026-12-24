@@ -1111,5 +1111,14 @@ startin "--view view.txt"
 ok "--view works identically to -v" 'screen | tail -1 | grep -q "Nur zum Lesen (--view)"'
 keys C-q; sleep 0.3
 
+echo "Jump to matching bracket (Alt+B)"
+printf 'fn main() {\n    const x = (1 + 2);\n}\n' > "$E/brackets.zig"
+start "$E/brackets.zig"
+keys C-g; lit '1'; keys Enter; keys End; keys Left; keys M-b; sleep 0.2
+ok "Alt+B jumps from { to closing }" 'screen | tail -1 | grep -q "Zeile 3, Spalte 1"'
+keys M-b; sleep 0.2
+ok "Alt+B jumps back from } to opening {" 'screen | tail -1 | grep -q "Zeile 1, Spalte 11"'
+keys C-q; sleep 0.3
+
 echo
 if [ "$fails" -eq 0 ]; then echo "All checks passed."; else echo "$fails check(s) failed."; exit 1; fi

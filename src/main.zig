@@ -3031,6 +3031,14 @@ pub const App = struct {
                 self.runSearch(true, false);
             },
             .goto_line => self.openPrompt(.goto_line, ""),
+            .matching_bracket => {
+                if (ed.bracketPair(50_000)) |pair| {
+                    ed.setCursor(pair[1], false);
+                    self.d.follow = true;
+                } else {
+                    self.say(false, "Keine passende Klammer am Cursor", "No matching bracket at the cursor", .{});
+                }
+            },
             .replace => {
                 self.search_origin = if (ed.selection()) |sel| sel.start else ed.cursor;
                 self.openReplace();
@@ -5016,7 +5024,7 @@ const usage_de =
     \\
     \\  Strg+S  speichern          Strg+Z  rückgängig
     \\  Strg+Q  beenden            Strg+Y  wiederholen
-    \\  Strg+F  suchen (F3 weiter) Strg+G  gehe zu Zeile
+    \\  Strg+F  suchen (F3 weiter) Strg+G  gehe zu Zeile (Alt+B: Gegenklammer)
     \\  Strg+C/X/V  kopieren, ausschneiden, einfügen
     \\              (ohne Markierung: die ganze Zeile)
     \\  Strg+A  alles markieren    Shift+Pfeile  markieren
@@ -5068,7 +5076,7 @@ const usage_en =
     \\
     \\  Ctrl+S  save               Ctrl+Z  undo
     \\  Ctrl+Q  quit               Ctrl+Y  redo
-    \\  Ctrl+F  find (F3 next)     Ctrl+G  go to line
+    \\  Ctrl+F  find (F3 next)     Ctrl+G  go to line (Alt+B: matching bracket)
     \\  Ctrl+C/X/V  copy, cut, paste
     \\              (without a selection: the whole line)
     \\  Ctrl+A  select all         Shift+Arrows  select
