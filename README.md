@@ -239,7 +239,7 @@ Idea & design: **Mausmann**. Built with Claude Code & Antigravity.
 Terminal rendering by [libvaxis](https://github.com/rockorager/libvaxis).
 
 <p align="center">
-  <a href="https://ko-fi.com/mausmann" title="Buy me a coffee on Ko-fi"><img src="assets/kofi-top.en.svg" alt="Like iro? Buy me a coffee on Ko-fi"><br><img src="assets/kofi.webp" alt="iro mascot: a punk mouse with a coffee mug" height="148"><br><img src="assets/kofi-bottom.en.svg" alt="It goes straight into coffee and AI tokens."></a>
+  <a href="https://ko-fi.com/mausmann" title="Buy me a coffee on Ko-fi"><img src="assets/kofi.webp" alt="MAUSMANN: a rat with a turquoise mohawk on an old screen. This program is free. Its author runs on coffee. Proceed with coffee? [Y/n]" width="360"></a>
 </p>
 
 ## License
