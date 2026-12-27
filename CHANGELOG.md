@@ -7,6 +7,7 @@ All notable changes to iro are documented here. The format follows
 ## [Unreleased]
 
 ### Added
+- Built-in Lua syntax validation in Config Guard: `.lua` files (including `hyprland.lua` and `init.lua`) and `#!/usr/bin/env lua` scripts are parsed with Lua 5.4 before saving — without executing any code — and warn with the line number on syntax errors.
 - Automatic syntax detection for piped input (`iro -`): recognizes shebangs, diffs (`git diff` / `git show`), JSON, YAML, HTML/XML and systemd units (`systemctl cat`) from their content.
 - Live selection counter in the status bar showing selected characters (and lines for multi-line selections).
 - Jump to the matching bracket with `Alt+B` (`matching_bracket` / `gegenklammer` in `keys`, also in the command palette), works outside Vim mode too.

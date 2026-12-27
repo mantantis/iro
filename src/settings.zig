@@ -111,8 +111,8 @@ const fixed = [_]Item{
         .en = "Before every save the old state goes into the history, the last 20 per file. Alt+R brings it back. Secrets get no copies.",
     } },
     .{ .kind = .toggle, .lua = "config_guard", .label = .{ .de = "Config Guard", .en = "Config Guard" }, .say = .{
-        .de = "Prüft bekannte Configs (fstab, sudoers, sshd, systemd, Shell, JSON, Hyprland) beim Speichern und warnt bei Fehlern.",
-        .en = "Checks known configs (fstab, sudoers, sshd, systemd, shell, JSON, Hyprland) on save and warns on errors.",
+        .de = "Prüft bekannte Configs (fstab, sudoers, sshd, systemd, Shell, JSON, Lua, Hyprland) beim Speichern und warnt bei Fehlern.",
+        .en = "Checks known configs (fstab, sudoers, sshd, systemd, shell, JSON, Lua, Hyprland) on save and warns on errors.",
     } },
     .{ .kind = .tab_width, .lua = "tab_width", .label = .{ .de = "Tab-Breite", .en = "Tab width" }, .say = .{
         .de = "Wie breit ein Tab aussieht und wie weit Tab einrückt. ←/→ ändert.",

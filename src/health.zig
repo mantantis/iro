@@ -139,6 +139,11 @@ pub fn collect(
         .name = "JSON / JSONC",
         .detail = if (en) "built-in" else "eingebaut",
     });
+    try list.append(arena, .{
+        .status = .ok,
+        .name = "Lua",
+        .detail = if (en) "built-in" else "eingebaut",
+    });
 
     const guards = [_]HelperSpec{
         .{ .bin = "sh", .de = "POSIX-Shell-Skripte", .en = "POSIX shell scripts" },
@@ -228,6 +233,7 @@ test "health check finds executables in PATH and reports broken init.lua" {
     const clean_rows = try collect(arena, io, &env, .en, true);
     const clean_txt = try formatText(arena, clean_rows, "0.3.0", .en);
     try testing.expect(std.mem.indexOf(u8, clean_txt, "✓ git") != null);
+    try testing.expect(std.mem.indexOf(u8, clean_txt, "✓ Lua") != null);
     try testing.expect(std.mem.indexOf(u8, clean_txt, "– zoxide") != null);
     try testing.expect(std.mem.indexOf(u8, clean_txt, "not created yet") != null);
 

@@ -2,8 +2,8 @@
 // Copyright (C) 2026 Mausmann. Additional terms (GPLv3 section 7) apply, see NOTICE.md.
 
 //! Config Guard: checks known system and dotfile configs before saving so
-//! a typo in fstab, sudoers, sshd_config, systemd units, shell scripts or JSON
-//! is caught before it hits disk. For Hyprland configs, waits for the reload
+//! a typo in fstab, sudoers, sshd_config, systemd units, shell scripts, JSON or
+//! Lua is caught before it hits disk. For Hyprland configs, waits for the reload
 //! that saving triggers and then queries `hyprctl configerrors`.
 //!
 //! If the matching checker program is not installed (or times out), iro stays
@@ -12,6 +12,7 @@
 const std = @import("std");
 const Allocator = std.mem.Allocator;
 const Io = std.Io;
+const config = @import("config.zig");
 const fileio = @import("fileio.zig");
 const Lang = @import("lang.zig").Lang;
 const text = @import("text.zig");
@@ -25,6 +26,7 @@ pub const Checker = enum {
     sh,
     json,
     jsonc,
+    lua,
 
     pub fn toolName(self: Checker) []const u8 {
         return switch (self) {
@@ -36,6 +38,7 @@ pub const Checker = enum {
             .sh => "sh",
             .json => "JSON",
             .jsonc => "JSONC",
+            .lua => "Lua",
         };
     }
 };
@@ -83,8 +86,9 @@ pub fn detect(path: []const u8, content: []const u8) ?Checker {
 
     // For scripts, an explicit shebang overrides the extension so we never run
     // `sh -n` on a zsh, fish or Python file.
-    if (shebangShell(content)) |sh_kind| return sh_kind;
+    if (shebangChecker(content)) |kind| return kind;
     if (std.mem.startsWith(u8, content, "#!")) return null;
+    if (std.mem.endsWith(u8, base, ".lua")) return .lua;
     if (std.mem.endsWith(u8, base, ".bash")) return .bash;
     if (std.mem.endsWith(u8, base, ".sh")) return .sh;
     return null;
@@ -179,7 +183,7 @@ pub fn isHyprConfig(path: []const u8) bool {
     return true;
 }
 
-fn shebangShell(content: []const u8) ?Checker {
+fn shebangChecker(content: []const u8) ?Checker {
     if (!std.mem.startsWith(u8, content, "#!")) return null;
     const line = std.mem.trim(u8, std.mem.sliceTo(content[2..], '\n'), " \t\r");
     var tok = std.mem.tokenizeAny(u8, line, " \t");
@@ -194,6 +198,7 @@ fn shebangShell(content: []const u8) ?Checker {
     } else prog;
     if (std.mem.eql(u8, target, "bash")) return .bash;
     if (std.mem.eql(u8, target, "sh") or std.mem.eql(u8, target, "dash")) return .sh;
+    if (std.mem.eql(u8, target, "lua") or std.mem.startsWith(u8, target, "lua5")) return .lua;
     return null;
 }
 
@@ -202,6 +207,7 @@ fn shebangShell(content: []const u8) ?Checker {
 pub fn checkPreSave(gpa: Allocator, io: Io, path: []const u8, content: []const u8, l: Lang) Allocator.Error!?Problem {
     const kind = detect(path, content) orelse return null;
     if (kind == .json or kind == .jsonc) return checkJson(gpa, content, l, kind);
+    if (kind == .lua) return checkLua(gpa, content, l);
     return checkExternal(gpa, io, kind, path, content, l);
 }
 
@@ -308,6 +314,32 @@ fn hasLine(text_: []const u8, wanted: []const u8) bool {
         if (std.mem.eql(u8, std.mem.trim(u8, raw, " \t\r"), wanted)) return true;
     }
     return false;
+}
+
+fn checkLua(gpa: Allocator, content: []const u8, l: Lang) Allocator.Error!?Problem {
+    const raw = (try config.checkLuaSyntax(gpa, content)) orelse return null;
+    defer gpa.free(raw);
+    const formatted = try formatLuaError(gpa, raw, l);
+    defer gpa.free(formatted);
+    return .{ .tool = Checker.lua.toolName(), .detail = try cleanSummary(gpa, formatted, "") };
+}
+
+/// Turns Lua's `"@:<line>: <msg>"` into `"Line <line>: <msg>"` / `"Zeile <line>: <msg>"`.
+fn formatLuaError(gpa: Allocator, raw: []const u8, l: Lang) Allocator.Error![]u8 {
+    if (std.mem.startsWith(u8, raw, "@:")) {
+        const rest = raw[2..];
+        if (std.mem.indexOfScalar(u8, rest, ':')) |colon| {
+            const line = rest[0..colon];
+            const msg = std.mem.trimStart(u8, rest[colon + 1 ..], " ");
+            if (line.len > 0 and std.ascii.isDigit(line[0])) {
+                return if (l == .en)
+                    std.fmt.allocPrint(gpa, "Line {s}: {s}", .{ line, msg })
+                else
+                    std.fmt.allocPrint(gpa, "Zeile {s}: {s}", .{ line, msg });
+            }
+        }
+    }
+    return gpa.dupe(u8, raw);
 }
 
 fn checkJson(gpa: Allocator, content: []const u8, l: Lang, kind: Checker) Allocator.Error!?Problem {
@@ -442,7 +474,7 @@ fn checkExternal(gpa: Allocator, io: Io, kind: Checker, path: []const u8, conten
         .systemd => &.{ "systemd-analyze", "verify", "--recursive-errors=no", tmp_path },
         .bash => &.{ "bash", "-n", tmp_path },
         .sh => &.{ "sh", "-n", tmp_path },
-        .json, .jsonc => unreachable,
+        .json, .jsonc, .lua => unreachable,
     };
 
     // findmnt runs in the C locale so its findings can be told apart below.
@@ -633,6 +665,11 @@ test "detect matches known configs and respects shebangs" {
     try testing.expectEqual(@as(?Checker, .systemd), detect("/home/u/.config/systemd/user/sync.timer", ""));
     try testing.expectEqual(@as(?Checker, .json), detect("/home/u/settings.json", ""));
     try testing.expectEqual(@as(?Checker, .jsonc), detect("/home/u/settings.jsonc", ""));
+    try testing.expectEqual(@as(?Checker, .lua), detect("/home/u/.config/hypr/hyprland.lua", ""));
+    try testing.expectEqual(@as(?Checker, .lua), detect("/home/u/.config/iro/init.lua", ""));
+    try testing.expectEqual(@as(?Checker, .lua), detect("/home/u/script", "#!/usr/bin/env lua\nprint(1)\n"));
+    try testing.expectEqual(@as(?Checker, .lua), detect("/home/u/script", "#!/usr/bin/lua5.4\nprint(1)\n"));
+    try testing.expectEqual(@as(?Checker, null), detect("/home/u/script", "#!/usr/bin/env luajit\nprint(1)\n"));
     try testing.expectEqual(@as(?Checker, .sh), detect("/home/u/run.sh", "echo hi\n"));
     try testing.expectEqual(@as(?Checker, .bash), detect("/home/u/run.sh", "#!/usr/bin/env bash\necho hi\n"));
     try testing.expectEqual(@as(?Checker, null), detect("/home/u/run.sh", "#!/usr/bin/env zsh\necho hi\n"));
@@ -693,6 +730,32 @@ test "JSON Config Guard catches syntax errors with line numbers" {
     defer bad.deinit(gpa);
     try testing.expectEqualStrings("JSON", bad.tool);
     try testing.expect(std.mem.indexOf(u8, bad.detail, "Line 3") != null);
+}
+
+test "Lua Config Guard checks syntax without running code and preserves shebang line numbers" {
+    const gpa = testing.allocator;
+    const io = testing.io;
+
+    // Valid Lua passes, including code that would fail or have side effects if executed.
+    try testing.expect((try checkPreSave(gpa, io, "init.lua", "os.execute('rm -rf /')\nlocal x = 1 + 2\n", .en)) == null);
+    try testing.expect((try checkPreSave(gpa, io, "empty.lua", "", .en)) == null);
+    try testing.expect((try checkPreSave(gpa, io, "tool", "#!/usr/bin/env lua\nlocal x = 42\nreturn x\n", .en)) == null);
+
+    // Syntax error reports the exact line number in EN and DE.
+    const bad_en = (try checkPreSave(gpa, io, "hyprland.lua", "local a = 1\nlocal b = 2\nif a then\n", .en)).?;
+    defer bad_en.deinit(gpa);
+    try testing.expectEqualStrings("Lua", bad_en.tool);
+    try testing.expect(std.mem.startsWith(u8, bad_en.detail, "Line 4: "));
+
+    const bad_de = (try checkPreSave(gpa, io, "tool", "#!/usr/bin/env lua\nlocal ok = true\nlocal bad =\n", .de)).?;
+    defer bad_de.deinit(gpa);
+    try testing.expectEqualStrings("Lua", bad_de.tool);
+    try testing.expect(std.mem.startsWith(u8, bad_de.detail, "Zeile 4: "));
+
+    // Bytecode is rejected (text-only mode).
+    const bc = (try checkPreSave(gpa, io, "evil.lua", "\x1bLua\x54\x00", .en)).?;
+    defer bc.deinit(gpa);
+    try testing.expectEqualStrings("Lua", bc.tool);
 }
 
 test "shell Config Guard catches broken bash/sh syntax" {

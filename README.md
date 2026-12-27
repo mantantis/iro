@@ -82,11 +82,12 @@ Alt+G switches at any time, and the keys never change between gears.
 ### 🛟 Paranoid about your data
 
 - **Config Guard:** before saving known system and dotfile configs (`fstab`,
-  `sudoers`, `sshd_config`, `systemd` units, shell scripts, JSON and JSONC),
+  `sudoers`, `sshd_config`, `systemd` units, shell scripts, JSON/JSONC and Lua),
   iro checks the draft with the matching tool (`findmnt --verify`, `visudo -cf`,
-  `sshd -t`, `systemd-analyze verify`, `bash -n`/`sh -n`, built-in JSON) and warns before
-  writing broken syntax. Hyprland configs are checked with `hyprctl configerrors`
-  once Hyprland has reloaded them after saving.
+  `sshd -t`, `systemd-analyze verify`, `bash -n`/`sh -n`, built-in JSON and Lua 5.4
+  syntax parser) and warns before writing broken syntax. Hyprland configs are
+  also checked with `hyprctl configerrors` once Hyprland has reloaded them after
+  saving.
 - **Atomic saves:** write to a temporary file, sync, then rename. A crash mid-save
   leaves the old file intact. Permissions, owner and group, ACLs and symlinks
   survive. Hard-linked files are written in place, so their links hold.

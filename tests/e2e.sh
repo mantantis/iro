@@ -692,6 +692,8 @@ keys C-End; keys Enter; lit 'tasten = { suchen = "" }'; keys C-s; sleep 0.4
 ok "Message: applied at once"        'screen | tail -1 | grep -q "sofort übernommen"'
 ok "Effect without reloading"             '! hints | grep -q "Suchen"'
 keys End; lit ' kaputt'; keys C-s; sleep 0.4
+ok "Broken init.lua triggers Lua Config Guard" 'screen | tail -1 | grep -q "Config Guard (Lua)"'
+keys j; sleep 0.4
 ok "Error stays a message"        'screen | tail -1 | grep -q "init.lua:" && ! hints | grep -q "Suchen"'
 keys C-z; keys C-s; keys C-q; sleep 0.3
 rm -f "$XDG_CONFIG_HOME/iro/init.lua"
@@ -793,6 +795,16 @@ start "$E/check.sh"
 keys Down; keys End; keys BSpace; keys BSpace; keys BSpace; keys C-s; sleep 0.3
 ok "Broken shell script triggers Config Guard" 'screen | tail -1 | grep -q "Config Guard (sh)"'
 keys n; sleep 0.2; keys C-q; sleep 0.2; keys v; sleep 0.3
+
+printf 'local x = 1\n' > "$E/check.lua"
+start "$E/check.lua"
+keys End; lit ' )'; keys C-s; sleep 0.3
+ok "Broken Lua triggers Config Guard" 'screen | tail -1 | grep -q "Config Guard (Lua)" && screen | tail -1 | grep -q "Zeile 1"'
+keys n; sleep 0.2
+ok "Lua No cancels save, disk file intact" '[ "$(cat "$E/check.lua")" = "local x = 1" ]'
+keys BSpace; keys BSpace; keys C-s; sleep 0.3
+ok "Fixed Lua saves without prompt" 'screen | tail -1 | grep -q "Gespeichert"'
+keys C-q; sleep 0.3
 
 # No false alarms: comments in JSONC files, a mount point that does not exist
 # yet (systemd creates it), and systemd versions without --recursive-errors.
@@ -899,7 +911,7 @@ rm -f "$XDG_CONFIG_HOME/iro/init.lua"
 unset EXTRA_ENV
 
 echo "Health check (--health and command palette)"
-ok "--health lists environment and Config Guard" '"$IRO" --health | grep -q "Systemcheck" && "$IRO" --health | grep -q "JSON / JSONC"'
+ok "--health lists environment and Config Guard" '"$IRO" --health | grep -q "Systemcheck" && "$IRO" --health | grep -q "JSON / JSONC" && "$IRO" --health | grep -q "Lua"'
 ok "--health respects English locale"            'LANG=en_US.UTF-8 "$IRO" --health | grep -q "Health check"'
 start "$E/colors.lua"
 keys C-p; sleep 0.2; lit 'Systemcheck'; sleep 0.2; keys Enter; sleep 0.3

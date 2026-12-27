@@ -915,7 +915,7 @@ pub const Config = struct {
     /// Keep earlier versions of saved files (Alt+R brings them back).
     history: bool = true,
     /// Config Guard: check known system and dotfile configs before saving
-    /// (fstab, sudoers, sshd_config, systemd units, shell scripts, JSON, Hyprland).
+    /// (fstab, sudoers, sshd_config, systemd units, shell scripts, JSON, Lua, Hyprland).
     config_guard: bool = true,
     /// Optional Vim modal editing (Normal, Insert, Visual and Visual Line modes).
     vim_mode: bool = false,
@@ -1916,6 +1916,40 @@ const LuaMem = struct {
     /// not fail on the limit.
     enforce_limit: bool = true,
 };
+
+/// Parses `raw` as Lua 5.4 text without executing a single instruction.
+/// Returns `null` when the syntax is valid, or an owned Lua parser error
+/// message (e.g. `"@:3: '=' expected near 'end'"`). Never runs code.
+pub fn checkLuaSyntax(gpa: Allocator, raw: []const u8) Allocator.Error!?[]u8 {
+    var body = raw;
+    if (std.mem.startsWith(u8, body, "\xEF\xBB\xBF")) body = body[3..];
+    // Lua allows a shebang on line 1 (`luaL_loadfile` skips it, `loadbufferx`
+    // does not). Turn `#!` into `--` on a copy so line numbers stay exact.
+    var copy: ?[]u8 = null;
+    defer if (copy) |b| gpa.free(b);
+    if (std.mem.startsWith(u8, body, "#!")) {
+        const dup = try gpa.dupe(u8, body);
+        dup[0] = '-';
+        dup[1] = '-';
+        copy = dup;
+        body = dup;
+    }
+
+    var mem: LuaMem = .{};
+    const L = lua_newstate(luaAlloc, &mem) orelse return error.OutOfMemory;
+    defer {
+        mem.enforce_limit = false;
+        lua_close(L);
+    }
+
+    // Mode "t": text only (rejects precompiled bytecode). Never call `pcall`.
+    if (luaL_loadbufferx(L, body.ptr, body.len, "=@", "t") == LUA_OK) return null;
+
+    var len: usize = 0;
+    const raw_err = lua_tolstring(L, -1, &len);
+    const slice = if (raw_err) |p| p[0..len] else "syntax error";
+    return try gpa.dupe(u8, slice);
+}
 
 /// After the config has run: no more memory limit, and the step budget is
 /// spent for good, so any Lua code that still tries to run (a finalizer)
