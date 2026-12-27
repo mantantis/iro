@@ -6,6 +6,8 @@ All notable changes to iro are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.5.0] - 2026-12-27
+
 ### Added
 - Jump between git changes with `Alt+N` (next change) and `Alt+P` (previous change), wrapping cleanly across the file (`next_change` / `prev_change` in `keys`, also in the command palette).
 - Per-file cursor position memory: iro remembers the last line and column of each opened file in `$XDG_STATE_HOME/iro/positions` (up to 200 entries, skipping `/var/tmp` and git commit templates) and returns there on reopen. Explicit `+LINE` / `file:LINE` targets always win, and `remember_position = false` disables it.
@@ -89,6 +91,7 @@ First public release.
 - `init.lua` can no longer hang iro: metatables with `__gc` are refused, and a
   config that keeps catching the step limit with `pcall` is stopped.
 
-[Unreleased]: https://github.com/mantantis/iro/compare/v0.4.0...HEAD
+[Unreleased]: https://github.com/mantantis/iro/compare/v0.5.0...HEAD
+[0.5.0]: https://github.com/mantantis/iro/releases/tag/v0.5.0
 [0.4.0]: https://github.com/mantantis/iro/releases/tag/v0.4.0
 [0.3.0]: https://github.com/mantantis/iro/releases/tag/v0.3.0
