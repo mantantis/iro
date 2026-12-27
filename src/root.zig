@@ -32,6 +32,7 @@ pub const vim = @import("vim.zig");
 pub const cli = @import("cli.zig");
 pub const regex = @import("regex.zig");
 pub const positions = @import("positions.zig");
+pub const grep = @import("grep.zig");
 
 pub const Buffer = buffer.Buffer;
 pub const Pos = buffer.Pos;

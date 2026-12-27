@@ -57,11 +57,11 @@ Most editing is one of two jobs, so iro has two gears:
 | | Gear | Motto | What you get |
 |---|---|---|---|
 | ✂️ | **Blade** | *Get in. Cut. Get out.* | **Config edit mode: simple and fast.** Just the text, nothing running in the background. Perfect for a quick fix to `hyprland.lua` or `/etc/fstab`. |
-| ⚒️ | **Forge** | *Heat up. Hammer. Ship it.* | File tree, minimap, git gutter, project-wide file search. For actually writing code. |
+| ⚒️ | **Forge** | *Heat up. Hammer. Ship it.* | File tree, minimap, git gutter, search across files and their contents. For actually writing code. |
 
 iro **picks the gear for you**: open a file and you land in Blade, open a folder
 (or nothing at all) and you land in Forge. Ask for the file tree, a second tab,
-split view or file search while in Blade and iro shifts up to Forge on its own.
+split view, file or project search while in Blade and iro shifts up to Forge on its own.
 Alt+G switches at any time, and the keys never change between gears.
 
 ### 🎨 Riced by default, quiet when it matters
@@ -141,7 +141,8 @@ nothing to install, nothing to update, no config archaeology after a year away.
   `di"`, `ci(`), `/` search and `:wq`.
 - **Navigation:** clickable file tree with create/rename/trash, command palette with
   fuzzy search, project-aware file search (Ctrl+O, press again for your whole
-  home), folder jumps via zoxide, git hunk jumps (Alt+N / Alt+P), per-file cursor
+  home), project-wide text search with live results (Alt+F, honors `.gitignore`,
+  sees unsaved text, regex with Alt+R), folder jumps via zoxide, git hunk jumps (Alt+N / Alt+P), per-file cursor
   position memory (`+LINE` always wins).
 - **Syntax colors for 29 languages,** from Shell, Hyprland and kitty configs to
   Zig, Rust, C/C++, Python, Go, JS/TS, Lua, Nix and Markdown.
@@ -206,6 +207,7 @@ safely inspecting configs.
 | Ctrl+O / Ctrl+P / Alt+Z | find file / command palette / folder from zoxide |
 | Ctrl+B | file tree (inside: Backspace up, N new file, O new folder, F2 rename, Del trash) |
 | Ctrl+F / F3 / Ctrl+R | find / find next / find and replace (`Alt+R` toggles regex `.*` with `\1…\9`) |
+| Alt+F | find in project (`Alt+R` toggles regex) |
 | Ctrl+G / Alt+B | go to line / jump to matching bracket |
 | Alt+N / Alt+P | jump to next / previous git change |
 | Ctrl+K / Ctrl+D | toggle comment / duplicate line |
@@ -241,8 +243,7 @@ Changes apply on save.
 
 - **Config Guard v2:** automatic dead-man's switch that rolls a risky system
   config back if you don't confirm it in time, plus atomic sudo saving.
-- **A more comfortable Forge:** search across file contents and more of what you
-  need to code all day without leaving the terminal.
+- **A more comfortable Forge:** jump back and forth, and more of what you need to code all day without leaving the terminal.
 
 **What's new:** see [CHANGELOG.md](CHANGELOG.md).
 

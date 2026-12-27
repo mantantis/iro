@@ -86,13 +86,15 @@ pub const PaletteItem = struct {
         dir: []const u8,
         /// An earlier version of the current file.
         version: iro.history.Version,
+        /// A matching line: position in the job's list.
+        hit: usize,
     },
 };
 
-/// The search box can show four things: commands (Ctrl+P), files below the
-/// tree's folder (Ctrl+O), folders from zoxide (Alt+Z) or earlier versions of
-/// the current file (Alt+R).
-pub const PaletteMode = enum { commands, files, dirs, versions };
+/// The search box can show five things: commands (Ctrl+P), files below the
+/// tree's folder (Ctrl+O), folders from zoxide (Alt+Z), earlier versions of
+/// the current file (Alt+R) or matching lines across the project (Alt+F).
+pub const PaletteMode = enum { commands, files, dirs, versions, grep };
 
 pub const Palette = struct {
     mode: PaletteMode,
@@ -132,6 +134,25 @@ pub const Palette = struct {
     /// Folder of the current file (or of the tree), full path.
     here: []const u8 = "",
     last_rank: ?Io.Timestamp = null,
+
+    // ── project search only ──
+    /// What is searched: file list and unsaved text, as of opening the box.
+    project: ?*iro.grep.Project = null,
+    /// The search for the current query.
+    job: ?*iro.grep.Job = null,
+    /// The one before it. Its matches stay visible until the current one has
+    /// something to show, so the list does not flicker while typing.
+    old_job: ?*iro.grep.Job = null,
+    /// `shown` was built from this many matches of `shown_job`.
+    shown_job: ?*iro.grep.Job = null,
+    /// The query was filled in, not typed: the first key replaces it.
+    prefilled: bool = false,
+    /// Reopened: select this match again as soon as it is there.
+    want_sel: usize = 0,
+    /// Enter came before the first match: open it when it arrives.
+    enter_pending: bool = false,
+    /// Why the regex cannot be used, empty if it can.
+    pattern_err: []const u8 = "",
 };
 
 /// One search scope of the file search.
@@ -298,6 +319,13 @@ pub const App = struct {
     last_search: std.ArrayList(u8) = .empty,
     /// Interpret the search / replace pattern as a POSIX Extended Regex (`Alt+R`).
     search_regex: bool = false,
+    /// Last project search: query, folder, and which match was opened. The list
+    /// keeps its order, so going through it one by one works.
+    grep_query: std.ArrayList(u8) = .empty,
+    grep_sel: usize = 0,
+    grep_root: ?[]u8 = null,
+    /// Abandoned searches whose workers have not all left yet.
+    grep_retired: std.ArrayList(*iro.grep.Job) = .empty,
     /// What is still pending after a successful save.
     after_save: enum { stay, quit, close } = .stay,
     /// Did the last save succeed?
@@ -463,17 +491,23 @@ pub const App = struct {
         self.recent.deinit(gpa);
         self.positions.deinit(gpa);
         if (self.search_dir) |d| gpa.free(d);
+        self.grep_query.deinit(gpa);
+        if (self.grep_root) |r| gpa.free(r);
+        self.grep_retired.deinit(gpa);
         self.cfg.deinit(gpa);
         self.frame.deinit();
     }
 
-    /// Stops all file index workers. Runs before the event loop shuts down,
+    /// Stops all file index and project search workers. Runs before the event loop shuts down,
     /// because the workers report progress into it.
     fn stopIndexes(self: *App) void {
         if (self.palette) |*p| {
             p.idx = null;
             p.hits_idx = null;
+            self.dropGrep(p);
         }
+        for (self.grep_retired.items) |job| job.deinit();
+        self.grep_retired.clearRetainingCapacity();
         for (&self.indexes) |*slot| if (slot.*) |idx| {
             idx.deinit();
             slot.* = null;
@@ -2397,6 +2431,9 @@ pub const App = struct {
         // In an input line, take only the first line.
         const first = std.mem.sliceTo(txt, '\n');
         if (self.palette) |*p| {
+            if (p.prefilled) p.input.clearRetainingCapacity();
+            p.prefilled = false;
+            p.enter_pending = false;
             p.input.appendSlice(self.gpa, first) catch {};
             p.selected = 0;
             p.stale = true;
@@ -2494,6 +2531,7 @@ pub const App = struct {
                 }
             },
             .versions => if (!self.fillVersions(&list, arena)) return pal.arena.deinit(),
+            .grep => return self.openGrep(pal),
         }
         for (list.items, 0..) |*item, i| item.order = @intCast(i);
         pal.all = list.items;
@@ -2882,6 +2920,223 @@ pub const App = struct {
         return p.shown.items;
     }
 
+    // ───────────── Project search ─────────────
+
+    /// Alt+F: search across all files of the project. Takes over `opened`.
+    fn openGrep(self: *App, opened: Palette) void {
+        var pal = opened;
+        const arena = pal.arena.allocator();
+        if (!self.ensureTree()) return pal.arena.deinit();
+        self.fileScopes(&pal, arena) catch return pal.arena.deinit();
+        // Project or chosen folder. Outside of both the folder of the current
+        // file, never the whole home.
+        const sc = pal.scopes[0];
+        const git = sc.kind == .project;
+        pal.base = if (sc.kind == .home) pal.here else sc.root;
+        const root = std.mem.trimEnd(u8, pal.base, "/");
+
+        // The current file even if git ignores it, other tabs if unsaved.
+        var tabs: std.ArrayList(iro.grep.Tab) = .empty;
+        grepTab(&tabs, arena, root, self.d) catch return self.grepOom(&pal);
+        for (self.docs.items) |doc| {
+            if (doc != self.d and doc.ed.isModified()) grepTab(&tabs, arena, root, doc) catch return self.grepOom(&pal);
+        }
+        pal.project = iro.grep.Project.create(std.heap.smp_allocator, self.io, root, git, tabs.items) catch return self.grepOom(&pal);
+
+        // Start with the selection, otherwise with the last search.
+        const picked: ?[]u8 = if (self.d.ed.selection()) |s|
+            (if (s.start.line == s.end.line) self.d.ed.selectedText(self.gpa) catch null else null)
+        else
+            null;
+        defer if (picked) |t| self.gpa.free(t);
+        const query = picked orelse self.grep_query.items;
+        pal.input.appendSlice(self.gpa, query) catch {};
+        pal.prefilled = query.len > 0;
+        if (std.mem.eql(u8, query, self.grep_query.items)) if (self.grep_root) |r| {
+            if (std.mem.eql(u8, r, pal.base)) pal.want_sel = self.grep_sel;
+        };
+        _ = self.upshiftToForge();
+        self.palette = pal;
+    }
+
+    fn grepOom(self: *App, pal: *Palette) void {
+        pal.arena.deinit();
+        self.sayOom();
+    }
+
+    /// Adds an open file to what is searched, with its text if it is unsaved.
+    fn grepTab(tabs: *std.ArrayList(iro.grep.Tab), arena: Allocator, root: []const u8, doc: *const Doc) !void {
+        const path = doc.path orelse return;
+        if (!pathUnder(path, if (root.len == 0) "/" else root) or path.len <= root.len + 1) return;
+        if (!std.unicode.utf8ValidateSlice(path)) return;
+        try tabs.append(arena, .{
+            .path = path[root.len + 1 ..],
+            .text = if (doc.ed.isModified()) try doc.ed.buf.toBytes(arena, "\n") else null,
+        });
+    }
+
+    /// Lets go of a search without waiting for its workers.
+    fn retireJob(self: *App, job: *iro.grep.Job) void {
+        job.abandon();
+        if (job.idle()) return job.deinit();
+        self.grep_retired.append(self.gpa, job) catch job.deinit();
+    }
+
+    fn reapJobs(self: *App) void {
+        var i: usize = 0;
+        while (i < self.grep_retired.items.len) {
+            const job = self.grep_retired.items[i];
+            if (!job.idle()) {
+                i += 1;
+                continue;
+            }
+            _ = self.grep_retired.swapRemove(i);
+            job.deinit();
+        }
+    }
+
+    fn dropGrep(self: *App, p: *Palette) void {
+        if (p.project) |project| project.cancel.store(true, .release);
+        if (p.job) |j| self.retireJob(j);
+        if (p.old_job) |j| self.retireJob(j);
+        if (p.project) |project| project.release();
+        p.job = null;
+        p.old_job = null;
+        p.shown_job = null;
+        p.project = null;
+    }
+
+    /// The search whose matches the box shows right now.
+    pub fn grepShown(p: *const Palette) ?*iro.grep.Job {
+        const job = p.job orelse return null;
+        if (job.hits.items.len == 0 and !job.finished) if (p.old_job) |old| return old;
+        return job;
+    }
+
+    /// Matching lines as entries for the box. Starts a new search whenever the
+    /// query no longer is the one being searched for.
+    fn grepItems(self: *App, p: *Palette) []PaletteItem {
+        const q = p.input.items;
+        const same = if (p.job) |j| std.mem.eql(u8, j.query, q) and j.is_regex == self.search_regex else false;
+        if (!same and (p.job != null or p.stale)) {
+            self.restartGrep(p);
+        }
+        p.stale = false;
+        if (p.job) |j| _ = j.poll();
+        const show = grepShown(p);
+        if (show != p.old_job) if (p.old_job) |old| {
+            p.old_job = null;
+            if (p.shown_job == old) p.shown_job = null;
+            self.retireJob(old);
+        };
+        if (show != p.shown_job or show == null) p.shown.clearRetainingCapacity();
+        p.shown_job = show;
+        const job = show orelse return &.{};
+        for (job.hits.items[p.shown.items.len..], p.shown.items.len..) |h, i| {
+            p.shown.append(self.gpa, .{ .name = h.snippet, .action = .{ .hit = i } }) catch break;
+        }
+        if (p.want_sel > 0 and show == p.job) {
+            if (p.want_sel < p.shown.items.len) {
+                p.selected = p.want_sel;
+                p.want_sel = 0;
+            } else if (job.finished) {
+                p.selected = p.shown.items.len -| 1;
+                p.want_sel = 0;
+            }
+        }
+        return p.shown.items;
+    }
+
+    fn restartGrep(self: *App, p: *Palette) void {
+        const q = p.input.items;
+        // Keep whichever list is on screen until the new search has matches.
+        const show = grepShown(p);
+        if (p.job) |j| if (j != show) self.retireJob(j);
+        if (p.old_job) |j| if (j != show) self.retireJob(j);
+        p.job = null;
+        p.old_job = null;
+        p.pattern_err = "";
+        var usable = q.len >= iro.grep.min_query;
+        if (usable and self.search_regex) {
+            var err_buf: [128]u8 = undefined;
+            var err_len: usize = 0;
+            if (iro.regex.Regex.compileSmart(self.gpa, q, &err_buf, &err_len)) |compiled| {
+                var re = compiled;
+                re.deinit();
+            } else |_| {
+                usable = false;
+                p.pattern_err = p.arena.allocator().dupe(u8, if (err_len > 0) err_buf[0..err_len] else "?") catch "?";
+            }
+        }
+        if (usable) {
+            const notify: ?iro.index.Notify = if (self.loop) |l| .{ .ctx = l, .func = notifyIndex } else null;
+            p.job = iro.grep.Job.start(p.project.?, q, self.search_regex, .{}, notify) catch blk: {
+                self.sayOom();
+                break :blk null;
+            };
+        }
+        if (p.job != null) {
+            p.old_job = show;
+            if (show) |j| j.abandon();
+        } else if (show) |j| {
+            p.shown_job = null;
+            self.retireJob(j);
+        }
+    }
+
+    /// Enter came before there was a match. Open the first one now, if any.
+    fn grepEnterPending(self: *App) void {
+        const p = &(self.palette orelse return);
+        if (!p.enter_pending) return;
+        const items = self.paletteItems();
+        const job = p.job orelse return;
+        if (grepShown(p) != job) return;
+        if (items.len > 0) return self.runPaletteItem(items[@min(p.selected, items.len - 1)]);
+        if (job.finished) p.enter_pending = false;
+    }
+
+    /// Opens the file of a match with the cursor on it. F3 goes on from there.
+    fn openHit(self: *App, i: usize) void {
+        const gpa = self.gpa;
+        const p = &self.palette.?;
+        const job = grepShown(p) orelse return;
+        const h = job.hits.items[i];
+        const line = h.line;
+        const col = h.col;
+        const path = std.fmt.allocPrint(gpa, "{s}/{s}", .{ std.mem.trimEnd(u8, p.base, "/"), h.path }) catch return self.sayOom();
+        const want = gpa.dupe(u8, path) catch {
+            gpa.free(path);
+            return self.sayOom();
+        };
+        defer gpa.free(want);
+        self.last_search.clearRetainingCapacity();
+        self.last_search.appendSlice(gpa, job.query) catch {};
+        self.rememberGrep(p, i);
+        self.closePalette();
+        self.openPath(path, false);
+        // Could not be opened: the message says why, the cursor stays put.
+        const now = self.d.path orelse return;
+        var real_buf: [Io.Dir.max_path_bytes]u8 = undefined;
+        const real: []const u8 = if (Io.Dir.cwd().realPathFile(self.io, want, &real_buf)) |n| real_buf[0..n] else |_| want;
+        if (!std.mem.eql(u8, now, want) and !self.sameRealPath(now, real)) return;
+        // A selection taken along as the query must not leave Vim in Visual.
+        if (self.cfg.vim_mode) self.vim.resetToNormal(&self.d.ed);
+        const buf = &self.d.ed.buf;
+        const target = @min(line, buf.lineCount() - 1);
+        self.d.ed.setCursor(.{ .line = target, .col = text.snap(buf.line(target), @min(col, buf.line(target).len)) }, false);
+        self.d.follow = true;
+        self.show_hits = true;
+        self.triggerFlash(target);
+    }
+
+    fn rememberGrep(self: *App, p: *const Palette, sel: usize) void {
+        self.grep_query.clearRetainingCapacity();
+        self.grep_query.appendSlice(self.gpa, p.input.items) catch {};
+        self.grep_sel = sel;
+        if (self.grep_root) |r| self.gpa.free(r);
+        self.grep_root = self.gpa.dupe(u8, p.base) catch null;
+    }
+
     /// Remembers an opened file (newest first, at most 100) and writes the list
     /// to ~/.local/state/iro/zuletzt.
     fn rememberRecent(self: *App, path: []const u8) void {
@@ -2979,6 +3234,10 @@ pub const App = struct {
 
     fn closePalette(self: *App) void {
         if (self.palette) |*p| {
+            if (p.mode == .grep) {
+                if (p.input.items.len > 0 and !std.mem.eql(u8, p.input.items, self.grep_query.items)) self.rememberGrep(p, 0);
+                self.dropGrep(p);
+            }
             p.input.deinit(self.gpa);
             p.shown.deinit(self.gpa);
             p.hits.deinit(self.gpa);
@@ -2994,6 +3253,7 @@ pub const App = struct {
     pub fn paletteItems(self: *App) []PaletteItem {
         const p = &(self.palette orelse return &.{});
         if (p.mode == .files) return self.fileItems(p);
+        if (p.mode == .grep) return self.grepItems(p);
         if (!p.stale) return p.shown.items;
         p.shown.clearRetainingCapacity();
         for (p.all) |item| {
@@ -3052,6 +3312,7 @@ pub const App = struct {
                 self.closePalette();
                 self.restoreVersion(.{ .name = name, .written_ns = v.written_ns });
             },
+            .hit => |i| self.openHit(i),
         }
     }
 
@@ -3075,8 +3336,24 @@ pub const App = struct {
 
         if (cp == Key.escape or key.matches('p', .{ .ctrl = true })) return self.closePalette();
         if (cp == Key.enter) {
+            // Typed faster than searched: what is on screen still belongs to
+            // the previous query, so wait for the first real match.
+            if (p.mode == .grep) if (p.job) |job| if (job.hits.items.len == 0) {
+                p.enter_pending = !job.finished;
+                return;
+            };
             if (p.selected >= items.len) return;
             return self.runPaletteItem(items[p.selected]);
+        }
+        p.enter_pending = false;
+        if (p.mode == .grep) {
+            p.want_sel = 0;
+            if (key.matches('r', .{ .alt = true }) or key.matches('R', .{ .alt = true })) {
+                self.search_regex = !self.search_regex;
+                p.selected = 0;
+                p.stale = true;
+                return;
+            }
         }
         // In file search, Tab leads to the input line for full paths.
         if (cp == Key.tab and p.mode == .files) return self.paletteToPathPrompt("");
@@ -3092,8 +3369,9 @@ pub const App = struct {
             Key.home => p.selected = 0,
             Key.end => p.selected = items.len,
             Key.backspace => {
-                if (key.mods.ctrl) {
+                if (key.mods.ctrl or p.prefilled) {
                     p.input.clearRetainingCapacity();
+                    p.prefilled = false;
                 } else {
                     p.input.items.len = text.prevBoundary(p.input.items, p.input.items.len);
                 }
@@ -3107,6 +3385,8 @@ pub const App = struct {
                 if (p.mode == .files and p.input.items.len == 0 and (t[0] == '/' or t[0] == '~')) {
                     return self.paletteToPathPrompt(t);
                 }
+                if (p.prefilled) p.input.clearRetainingCapacity();
+                p.prefilled = false;
                 p.input.appendSlice(self.gpa, t) catch return;
                 p.selected = 0;
                 p.stale = true;
@@ -3138,6 +3418,7 @@ pub const App = struct {
             .open => self.openPalette(.files),
             .open_path => self.openOpenPrompt(),
             .jump_dir => self.openPalette(.dirs),
+            .grep => self.openPalette(.grep),
             .new_tab => self.newTab(),
             .close_tab => self.requestClose(),
             .next_tab => self.cycleTab(1),
@@ -4699,6 +4980,16 @@ pub const App = struct {
         if (std.mem.eql(u8, verb, "h") or std.mem.eql(u8, verb, "help")) {
             return self.openHelp();
         }
+        if (std.mem.eql(u8, verb, "grep")) {
+            self.openPalette(.grep);
+            if (arg.len > 0) if (self.palette) |*p| {
+                p.input.clearRetainingCapacity();
+                p.input.appendSlice(self.gpa, arg) catch {};
+                p.prefilled = false;
+                p.want_sel = 0;
+            };
+            return;
+        }
         if (std.mem.eql(u8, verb, "menu")) {
             return self.openMenu();
         }
@@ -5255,7 +5546,8 @@ test "gear at start" {
 
 /// `iro --search-probe FOLDER [WORD]`: indexes FOLDER like the file search and
 /// reports how long it takes, how many files there are and what would rank
-/// first for WORD. For measuring whether the search is fast enough.
+/// first for WORD, then how long the project search takes for it. For measuring
+/// whether both are fast enough.
 fn searchProbe(gpa: Allocator, io: Io, args: []const [:0]const u8) !void {
     const dir_arg = if (args.len > 2) args[2] else ".";
     const root = try resolvePath(gpa, io, dir_arg);
@@ -5274,6 +5566,18 @@ fn searchProbe(gpa: Allocator, io: Io, args: []const [:0]const u8) !void {
     std.debug.print("\"{s}\": {d} matches in {d} ms{s}\n", .{ needle, hits.items.len, ms, if (typo) " (approximate, typo forgiven)" else "" });
     for (hits.items[0..@min(hits.items.len, 12)]) |h| {
         std.debug.print("  {d:>5}  {s}\n", .{ h.score, idx.entries.items[h.index].path });
+    }
+    // The same word in the contents, as plain text and as a regex.
+    if (needle.len < iro.grep.min_query) return;
+    const project = try iro.grep.Project.create(std.heap.smp_allocator, io, root, iro.index.gitRoot(io, root) != null, &.{});
+    defer project.release();
+    for ([_]bool{ false, false, true }, [_][]const u8{ "contents, listing files", "contents", "contents, regex" }) |is_regex, what| {
+        const t1 = Io.Timestamp.now(io, .awake);
+        const job = iro.grep.Job.start(project, needle, is_regex, .{ .limit = std.math.maxInt(u32) }, null) catch return;
+        defer job.deinit();
+        job.wait();
+        const took = t1.durationTo(Io.Timestamp.now(io, .awake)).toMilliseconds();
+        std.debug.print("{s}: {d} lines in {d} of {d} files, {d} ms{s}\n", .{ what, job.hits.items.len, job.files, project.paths.len, took, if (job.truncated) ", INCOMPLETE" else "" });
     }
 }
 
@@ -5561,8 +5865,10 @@ pub fn main(init: std.process.Init) !void {
             .paste_end => app.finishPaste(),
             .index_progress => {
                 app.onIndexProgress();
-                // Only redraw if the file search is currently open.
+                app.reapJobs();
+                // Only redraw if a search is open (or was, until this moment).
                 if (app.palette == null) continue;
+                app.grepEnterPending();
             },
             .tick => {
                 app.swap_armed = false;

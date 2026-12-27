@@ -43,7 +43,8 @@ zig build && tests/e2e.sh      # end-to-end run in tmux (a few minutes)
 - `IRO=/path/to/iro tests/e2e.sh` runs it against another binary, which is
   handy for proving that a new check fails on the old code.
 - `iro --search-probe FOLDER [WORD]` indexes a folder like the file search does
-  and prints the time, the file count and the top matches for `WORD`.
+  and prints the time, the file count and the top matches for `WORD`, then
+  times the project search for it.
 
 Both suites run in CI on every pull request and have to pass.
 

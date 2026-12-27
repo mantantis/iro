@@ -6,6 +6,9 @@ All notable changes to iro are documented here. The format follows
 
 ## [Unreleased]
 
+### Added
+- Search across the whole project with `Alt+F` (or `Ctrl+Shift+F` where the terminal passes it on; `find_in_files` in `keys`, `:grep` in Vim mode). Matching lines appear while you type, including unsaved text in open tabs, and Enter jumps to the spot. Follows `.gitignore` in git repositories, supports regex with `Alt+R`, starts with the current selection and remembers the last search. Binary files and files over 16 MB are skipped.
+
 ## [0.5.0] - 2026-12-27
 
 ### Added

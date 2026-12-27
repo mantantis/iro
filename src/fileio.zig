@@ -96,7 +96,7 @@ fn isBinaryControl(b: u8) bool {
 
 /// Decodes a non-UTF-8 byte stream as Windows-1252 / ISO-8859-1, rejecting
 /// binary files (NUL bytes, UTF-16 BOMs, or a high share of control bytes).
-fn decodeLegacy(gpa: Allocator, raw: []const u8) DecodeError!struct { bytes: []u8, encoding: Encoding } {
+pub fn decodeLegacy(gpa: Allocator, raw: []const u8) DecodeError!struct { bytes: []u8, encoding: Encoding } {
     if (raw.len >= 2 and ((raw[0] == 0xFF and raw[1] == 0xFE) or (raw[0] == 0xFE and raw[1] == 0xFF))) {
         return error.BinaryFile;
     }
@@ -344,7 +344,8 @@ fn releaseChild(io: Io, child: *std.process.Child) void {
 
 /// Children killed but not yet gone (stuck in the kernel, for example on a
 /// dead network mount). They are reaped later instead of being waited for.
-var abandoned: [16]std.posix.pid_t = @splat(0);
+/// Atomic, because helpers also run on worker threads.
+var abandoned: [16]std.atomic.Value(std.posix.pid_t) = @splat(.init(0));
 
 fn killHard(io: Io, child: *std.process.Child) void {
     const pid = child.id orelse return;
@@ -359,19 +360,19 @@ fn killHard(io: Io, child: *std.process.Child) void {
         if (std.c.wait4(pid, &status, std.posix.W.NOHANG, null) != 0) break;
         io.sleep(.fromMilliseconds(5), .awake) catch break;
     } else for (&abandoned) |*slot| {
-        if (slot.* == 0) {
-            slot.* = pid;
-            break;
-        }
+        if (slot.cmpxchgStrong(0, pid, .acq_rel, .monotonic) == null) break;
     }
     releaseChild(io, child);
 }
 
 fn reapAbandoned() void {
     for (&abandoned) |*slot| {
-        if (slot.* == 0) continue;
+        const pid = slot.load(.acquire);
+        if (pid == 0) continue;
         var status: c_int = 0;
-        if (std.c.wait4(slot.*, &status, std.posix.W.NOHANG, null) != 0) slot.* = 0;
+        // Only clear what was looked at: another thread may have reaped it and
+        // put a different child here.
+        if (std.c.wait4(pid, &status, std.posix.W.NOHANG, null) != 0) _ = slot.cmpxchgStrong(pid, 0, .acq_rel, .monotonic);
     }
 }
 

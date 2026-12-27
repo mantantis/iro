@@ -1209,5 +1209,50 @@ keys M-p; sleep 0.25
 ok "Alt+P jumps back to last git change" 'screen | tail -1 | grep -q "Zeile 7," && screen | tail -1 | grep -q "Git-Änderung 2/2"'
 keys C-q; sleep 0.3
 
+echo "Project search (Alt+F)"
+P="$E/projekt"; mkdir -p "$P/src" "$P/node_modules"
+git -C "$P" init -q
+printf '*.log\n' > "$P/.gitignore"
+printf 'eins\nzwei\n\tnadel in a\nvier\n' > "$P/src/a.txt"
+{ seq 1 40; echo 'hier steckt die Nadel drin'; } > "$P/src/b.txt"
+printf 'nadel im log\n' > "$P/laut.log"
+printf 'nadel im paket\n' > "$P/node_modules/x.js"
+printf 'nadel\0binaer\n' > "$P/src/bin.dat"
+start "$P/src/a.txt"
+keys M-f; sleep 0.3
+ok "Alt+F opens the project search and shifts to Forge" 'screen | grep -q "Projektsuche" && screen | grep -q "Text suchen in projekt"'
+lit 'n'
+ok "One letter is not enough" 'screen | grep -q "Mindestens zwei Zeichen"'
+lit 'adel'; sleep 0.3
+ok "Matches from both files, nothing ignored or binary" 'screen | grep -q "src/a.txt:3 .*nadel in a" && screen | grep -q "src/b.txt:41 .*die Nadel drin" && screen | grep -q "2 Zeilen in 2 Dateien"'
+keys Down; keys Enter; sleep 0.5
+ok "Enter opens the file at the match" 'screen | tail -1 | grep -q "b.txt" && screen | tail -1 | grep -q "Zeile 41, Spalte 17"'
+lit 'NEU '; sleep 0.2; keys M-f; sleep 0.4
+ok "Last search and its position are back" 'screen | grep -q "› nadel" && screen | grep -q "▌ *src/b.txt:41"'
+ok "Unsaved text is searched, the order stays the same" 'screen | grep -q "die NEU Nadel drin" && [ "$(screen | grep -n "src/a.txt:3" | cut -d: -f1)" -lt "$(screen | grep -n "src/b.txt:41" | cut -d: -f1)" ]'
+lit 'vier'; sleep 0.4
+ok "Typing replaces the old query" 'screen | grep -q "› vier" && screen | grep -q "src/a.txt:4 "'
+keys C-BSpace 2>/dev/null; keys Escape; sleep 0.2; keys M-f; sleep 0.2; keys BSpace; lit '^(eins|zw)'; sleep 0.3
+ok "Without regex the pattern is plain text" 'screen | grep -q "Nichts gefunden"'
+keys M-r; sleep 0.4
+ok "Alt+R searches with a regex" 'screen | grep -q "src/a.txt:1 .*eins" && screen | grep -q "src/a.txt:2 .*zwei" && screen | grep -qF ".*"'
+lit '('; sleep 0.3
+ok "Broken regex is explained" 'screen | grep -q "Ungültiges Regex-Muster"'
+keys M-r; keys BSpace; for _ in 1 2 3 4 5 6 7 8 9 10; do t send-keys BSpace; done; sleep 0.2
+# Typed in one go: Enter arrives before the search has finished.
+t send-keys -l 'nadel in a'; t send-keys Enter; sleep 0.6
+ok "Enter right after typing still lands on the match" 'screen | tail -1 | grep -q "a.txt" && screen | tail -1 | grep -q "Zeile 3, Spalte 5"'
+keys M-f; sleep 0.3; keys Escape; sleep 0.2
+ok "Esc closes it" '! screen | grep -q "Projektsuche"'
+keys C-q; sleep 0.3; keys v; sleep 0.4
+mkdir -p "$XDG_CONFIG_HOME/iro"; printf 'vim_mode = true\n' > "$XDG_CONFIG_HOME/iro/init.lua"
+start "$P/src/a.txt"
+lit ':grep steckt'; keys Enter; sleep 0.4
+ok "Vim :grep searches the project" 'screen | grep -q "src/b.txt:41 .*steckt"'
+keys Enter; sleep 0.5
+ok "Vim stays in Normal after the jump" 'screen | tail -1 | grep -q "Zeile 41, Spalte 6" && ! screen | tail -1 | grep -qi "visual"'
+keys C-q; sleep 0.3
+rm -f "$XDG_CONFIG_HOME/iro/init.lua"
+
 echo
 if [ "$fails" -eq 0 ]; then echo "All checks passed."; else echo "$fails check(s) failed."; exit 1; fi

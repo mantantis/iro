@@ -894,9 +894,13 @@ fn drawPalette(self: *App, win: vaxis.Window, arena: Allocator) void {
     const p = &self.palette.?;
     const items = self.paletteItems();
     // Paths need more room than command names.
-    const w: u16 = @min(@as(u16, if (p.mode == .commands) 66 else 96), win.width);
+    const w: u16 = @min(@as(u16, switch (p.mode) {
+        .commands => 66,
+        .grep => 120,
+        else => 96,
+    }), win.width);
     const sep: u16 = if (win.height >= 7) 1 else 0;
-    const max_rows: u16 = @min(12, win.height -| (5 + sep));
+    const max_rows: u16 = @min(@as(u16, if (p.mode == .grep) 18 else 12), win.height -| (5 + sep));
     const rows: u16 = @intCast(@min(items.len, max_rows));
     // Top and bottom border, the input line, optional divider, at least one row below.
     const h: u16 = @min(@max(rows, 1) + 3 + sep, win.height);
@@ -917,6 +921,7 @@ fn drawPalette(self: *App, win: vaxis.Window, arena: Allocator) void {
         .files => ui(self, "Dateisuche", "Find File"),
         .dirs => ui(self, "Ordner (zoxide)", "Folders (zoxide)"),
         .versions => ui(self, "Frühere Versionen", "Earlier Versions"),
+        .grep => ui(self, "Projektsuche", "Find in Project"),
     };
     const tw = win.gwidth(title) + 2;
     if (tw + 4 <= w) {
@@ -933,12 +938,15 @@ fn drawPalette(self: *App, win: vaxis.Window, arena: Allocator) void {
             .commands => ui(self, "Befehl suchen …", "Search commands …"),
             .files => fileAsk(self, p, arena),
             .dirs => ui(self, "Ordner suchen (zoxide) …", "Search folders (zoxide) …"),
+            .grep => fmtL(self, arena, "Text suchen in {s} …", "Find text in {s} …", .{std.fs.path.basename(p.base)}),
             .versions => fmtL(self, arena, "Frühere Versionen von {s} …", "Earlier versions of {s} …", .{self.d.name(self.lang)}),
         };
         _ = box.printSegment(.{ .text = ask, .style = .{ .bg = bg, .dim = true } }, .{ .col_offset = lead.col, .wrap = .none });
         box.showCursor(lead.col, 0);
     } else {
-        const r = box.printSegment(.{ .text = text.cleanName(arena, p.input.items), .style = .{ .bg = bg } }, .{ .col_offset = lead.col, .wrap = .none });
+        // A prefilled query looks selected: typing replaces it.
+        const marked: vaxis.Style = if (sel_bg) |s| .{ .bg = s } else .{ .bg = bg, .reverse = true };
+        const r = box.printSegment(.{ .text = text.cleanName(arena, p.input.items), .style = if (p.prefilled) marked else .{ .bg = bg } }, .{ .col_offset = lead.col, .wrap = .none });
         box.showCursor(@min(r.col, box.width -| 1), 0);
     }
     box.setCursorShape(.beam);
@@ -959,6 +967,8 @@ fn drawPalette(self: *App, win: vaxis.Window, arena: Allocator) void {
         if (cw + 26 < box.width) {
             _ = box.printSegment(.{ .text = count, .style = .{ .bg = bg, .dim = !p.typo, .fg = if (p.typo) self.warnColor() else .default } }, .{ .col_offset = box.width - cw, .wrap = .none });
         }
+    } else if (p.mode == .grep) {
+        drawGrepCount(self, box, p, arena, bg);
     } else if (p.mode != .commands) {
         const count = fmtL(self, arena, "{d} von {d}{s} ", "{d} of {d}{s} ", .{ items.len, p.all.len, if (p.truncated) "+" else "" });
         const cw = win.gwidth(count);
@@ -985,7 +995,9 @@ fn drawPalette(self: *App, win: vaxis.Window, arena: Allocator) void {
         .rows = rows,
     };
     if (items.len == 0) {
-        _ = box.printSegment(.{ .text = ui(self, "   Nichts gefunden", "   Nothing found"), .style = .{ .bg = bg, .dim = true } }, .{ .row_offset = 1 + sep, .wrap = .none });
+        const note = if (p.mode == .grep) grepNote(self, p, arena) else ui(self, "   Nichts gefunden", "   Nothing found");
+        const bad = p.pattern_err.len > 0;
+        _ = box.printSegment(.{ .text = note, .style = .{ .bg = bg, .dim = !bad, .fg = if (bad) self.warnColor() else .default } }, .{ .row_offset = 1 + sep, .wrap = .none });
         return;
     }
     p.selected = @min(p.selected, items.len - 1);
@@ -1006,6 +1018,10 @@ fn drawPalette(self: *App, win: vaxis.Window, arena: Allocator) void {
             line.writeCell(0, 0, .{ .char = .{ .grapheme = "▌", .width = 1 }, .style = .{ .fg = accent, .bg = row_bg } });
         }
         const name_style: vaxis.Style = .{ .bg = row_bg, .bold = selected, .reverse = reverse };
+        if (item.action == .hit) {
+            if (main.App.grepShown(p)) |job| drawHit(self, line, job.hits.items[item.action.hit], arena, name_style);
+            continue;
+        }
         const clean = text.cleanName(arena, item.name);
         _ = line.printSegment(.{ .text = clean, .style = name_style }, .{ .col_offset = 3, .wrap = .none });
         // The key goes on the right if the name leaves room for it.
@@ -1015,6 +1031,89 @@ fn drawPalette(self: *App, win: vaxis.Window, arena: Allocator) void {
             _ = line.printSegment(.{ .text = item.key, .style = key_style }, .{ .col_offset = line.width - kw - 2, .wrap = .none });
         }
     }
+}
+
+/// A match of the project search: file and line on the left, the text of the
+/// line next to it with the match itself in colour.
+fn drawHit(self: *App, line: vaxis.Window, h: iro.grep.Hit, arena: Allocator, base: vaxis.Style) void {
+    var dim = base;
+    dim.dim = !base.bold;
+    dim.bold = false;
+    var num = base;
+    num.fg = self.pinkColor();
+    var hot = base;
+    hot.fg = self.accentColor();
+    hot.bold = true;
+
+    const nr = std.fmt.allocPrint(arena, ":{d}", .{h.line + 1}) catch return;
+    // Fixed column for the text, so the eye can run straight down.
+    const place = @min(line.width * 2 / 5, 40);
+    const room = place -| (line.gwidth(nr) + 1);
+    const path = fitLeft(line, arena, text.cleanName(arena, h.path), room);
+    const c = line.printSegment(.{ .text = path, .style = dim }, .{ .col_offset = 3, .wrap = .none }).col;
+    _ = line.printSegment(.{ .text = nr, .style = num }, .{ .col_offset = c, .wrap = .none });
+
+    var col: u16 = 3 + place + 1;
+    const parts = [_]struct { []const u8, vaxis.Style }{
+        .{ h.snippet[0..h.snip_start], base },
+        .{ h.snippet[h.snip_start..h.snip_end], hot },
+        .{ h.snippet[h.snip_end..], base },
+    };
+    for (parts) |part| {
+        if (col >= line.width) return;
+        if (part[0].len == 0) continue;
+        // Tabs become spaces here; everything else suspicious is replaced.
+        const flat = arena.dupe(u8, part[0]) catch return;
+        std.mem.replaceScalar(u8, flat, '\t', ' ');
+        const clean = text.cleanName(arena, flat);
+        _ = line.printSegment(.{ .text = clean, .style = part[1] }, .{ .col_offset = col, .wrap = .none });
+        col +|= line.gwidth(clean);
+    }
+}
+
+/// Shortens a path from the left to `room` columns: the file name matters most.
+fn fitLeft(win: vaxis.Window, arena: Allocator, path: []const u8, room: u16) []const u8 {
+    if (win.gwidth(path) <= room) return path;
+    var i: usize = 0;
+    while (i < path.len) {
+        i = text.nextBoundary(path, i);
+        if (win.gwidth(path[i..]) + 1 <= room) break;
+    }
+    return std.fmt.allocPrint(arena, "…{s}", .{path[i..]}) catch path[i..];
+}
+
+/// Top right in the project search: regex badge and how much was found.
+fn drawGrepCount(self: *App, box: vaxis.Window, p: *const main.Palette, arena: Allocator, bg: vaxis.Color) void {
+    var right = box.width;
+    if (main.App.grepShown(p)) |job| if (p.job) |cur| {
+        const n = job.hits.items.len;
+        const big = if (cur.skipped > 0) fmtL(self, arena, " · {d} zu groß", " · {d} too large", .{cur.skipped}) else "";
+        const count = fmtL(self, arena, "{s}{s} {s} in {s} {s}{s}{s} ", "{s}{s} {s} in {s} {s}{s}{s} ", .{
+            groupDigits(arena, n),
+            if (job.truncated) "+" else "",
+            if (n == 1) ui(self, "Zeile", "line") else ui(self, "Zeilen", "lines"),
+            groupDigits(arena, job.files),
+            if (job.files == 1) ui(self, "Datei", "file") else ui(self, "Dateien", "files"),
+            big,
+            if (!cur.finished) ui(self, " · sucht …", " · searching …") else "",
+        });
+        const cw = box.gwidth(count);
+        if (cw + 26 < box.width) {
+            right -= cw;
+            _ = box.printSegment(.{ .text = count, .style = .{ .bg = bg, .dim = true } }, .{ .col_offset = right, .wrap = .none });
+        }
+    };
+    if (self.search_regex and right > 30) {
+        _ = box.printSegment(.{ .text = ".*", .style = .{ .fg = self.pinkColor(), .bg = bg, .bold = true } }, .{ .col_offset = right - 4, .wrap = .none });
+    }
+}
+
+/// What an empty list means in the project search.
+fn grepNote(self: *const App, p: *const main.Palette, arena: Allocator) []const u8 {
+    if (p.pattern_err.len > 0) return fmtL(self, arena, "   Ungültiges Regex-Muster: {s}", "   Invalid regex pattern: {s}", .{p.pattern_err});
+    if (p.input.items.len < iro.grep.min_query) return ui(self, "   Mindestens zwei Zeichen tippen", "   Type at least two characters");
+    const job = p.job orelse return "";
+    return if (job.finished) ui(self, "   Nichts gefunden", "   Nothing found") else ui(self, "   Sucht …", "   Searching …");
 }
 
 // ───────────── Cards: main menu and About ─────────────
@@ -1651,6 +1750,13 @@ fn currentHints(self: *App, arena: Allocator) []const Hint {
             .dirs => &.{
                 .{ .key = "↑↓", .label = .{ .de = "Wählen", .en = "Select" } },
                 .{ .key = "Enter", .label = .{ .de = "Dorthin, dann Datei suchen", .en = "Go there, then find file" } },
+                .{ .key = "Esc", .label = .{ .de = "Schließen", .en = "Close" } },
+            },
+            .grep => &.{
+                .{ .key = "↑↓", .label = .{ .de = "Wählen", .en = "Select" } },
+                .{ .key = "Enter", .label = .{ .de = "Hinspringen", .en = "Jump there" } },
+                .{ .key = "Alt+R", .label = .{ .de = "Regex (.*)", .en = "Regex (.*)" } },
+                .{ .key = "^⌫", .label = .{ .de = "Eingabe leeren", .en = "Clear input" } },
                 .{ .key = "Esc", .label = .{ .de = "Schließen", .en = "Close" } },
             },
             .versions => &.{
