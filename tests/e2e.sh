@@ -1190,5 +1190,24 @@ start "$E/COMMIT_EDITMSG"
 ok "COMMIT_EDITMSG always opens at line 1" 'screen | tail -1 | grep -q "Zeile 1, Spalte 1"'
 keys C-q; sleep 0.3
 
+echo "Git hunk jump navigation (Alt+N / Alt+P)"
+mkdir -p "$E/gitjump"
+git -C "$E/gitjump" init -q
+git -C "$E/gitjump" config user.email "test@example.com"
+git -C "$E/gitjump" config user.name "Test"
+printf 'l1\nl2\nl3\nl4\nl5\nl6\nl7\nl8\n' > "$E/gitjump/f.txt"
+git -C "$E/gitjump" add f.txt && git -C "$E/gitjump" commit -q -m "init"
+printf 'l1\nl2\nCHANGED1\nl4\nl5\nl6\nCHANGED2\nl8\n' > "$E/gitjump/f.txt"
+start "$E/gitjump/f.txt"
+keys M-n; sleep 0.25
+ok "Alt+N jumps to first git change" 'screen | tail -1 | grep -q "Zeile 3," && screen | tail -1 | grep -q "Git-Änderung 1/2"'
+keys M-n; sleep 0.25
+ok "Alt+N jumps to second git change" 'screen | tail -1 | grep -q "Zeile 7," && screen | tail -1 | grep -q "Git-Änderung 2/2"'
+keys M-n; sleep 0.25
+ok "Alt+N wraps back to first git change" 'screen | tail -1 | grep -q "Zeile 3," && screen | tail -1 | grep -q "Git-Änderung 1/2"'
+keys M-p; sleep 0.25
+ok "Alt+P jumps back to last git change" 'screen | tail -1 | grep -q "Zeile 7," && screen | tail -1 | grep -q "Git-Änderung 2/2"'
+keys C-q; sleep 0.3
+
 echo
 if [ "$fails" -eq 0 ]; then echo "All checks passed."; else echo "$fails check(s) failed."; exit 1; fi

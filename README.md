@@ -141,8 +141,8 @@ nothing to install, nothing to update, no config archaeology after a year away.
   `di"`, `ci(`), `/` search and `:wq`.
 - **Navigation:** clickable file tree with create/rename/trash, command palette with
   fuzzy search, project-aware file search (Ctrl+O, press again for your whole
-  home), folder jumps via zoxide, per-file cursor position memory (`+LINE` always
-  wins).
+  home), folder jumps via zoxide, git hunk jumps (Alt+N / Alt+P), per-file cursor
+  position memory (`+LINE` always wins).
 - **Syntax colors for 29 languages,** from Shell, Hyprland and kitty configs to
   Zig, Rust, C/C++, Python, Go, JS/TS, Lua, Nix and Markdown.
 - **Point-and-click settings page** (Esc → Settings) with live theme preview, or
@@ -187,6 +187,7 @@ safely inspecting configs.
 | Ctrl+B | file tree (inside: Backspace up, N new file, O new folder, F2 rename, Del trash) |
 | Ctrl+F / F3 / Ctrl+R | find / find next / find and replace (`Alt+R` toggles regex `.*` with `\1…\9`) |
 | Ctrl+G / Alt+B | go to line / jump to matching bracket |
+| Alt+N / Alt+P | jump to next / previous git change |
 | Ctrl+K / Ctrl+D | toggle comment / duplicate line |
 | Alt+Up / Alt+Down | move line |
 | Ctrl+Z / Ctrl+Y | undo / redo |

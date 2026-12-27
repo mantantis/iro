@@ -761,6 +761,10 @@ pub const App = struct {
     /// read (`cat-file`), so no filters or hooks of the repository run. Without
     /// git or without a commit there is simply no gutter.
     fn loadGitBase(self: *App, d: *Doc) void {
+        self.loadGitBaseMode(d, false);
+    }
+
+    fn loadGitBaseMode(self: *App, d: *Doc, force: bool) void {
         const gpa = self.gpa;
         if (d.git_base) |b| gpa.free(b);
         if (d.git_raw) |r| gpa.free(r);
@@ -768,7 +772,7 @@ pub const App = struct {
         d.git_raw = null;
         d.git_marks.clearRetainingCapacity();
         d.git_rev = std.math.maxInt(u64);
-        if (!self.gitWanted()) return;
+        if (!force and !self.gitWanted()) return;
         const path = d.path orelse return;
         const dir = std.fs.path.dirname(path) orelse return;
         const spec = std.fmt.allocPrint(gpa, "HEAD:./{s}", .{std.fs.path.basename(path)}) catch return;
@@ -785,6 +789,41 @@ pub const App = struct {
         if (!ok) return gpa.free(result.stdout);
         d.git_base = iro.gitdiff.splitLines(gpa, result.stdout) catch return gpa.free(result.stdout);
         d.git_raw = result.stdout;
+    }
+
+    /// Alt+N / Alt+P: jump to the next or previous git diff hunk in the file.
+    fn jumpGitChange(self: *App, forward: bool) void {
+        if (self.d.path == null) {
+            return self.say(false, "Keine Git-Historie für diese Datei", "No git history for this file", .{});
+        }
+        if (self.d.git_base == null) {
+            _ = self.upshiftToForge();
+            self.msg_len = 0;
+            if (self.d.git_base == null) self.loadGitBaseMode(self.d, true);
+        }
+        if (self.d.git_base == null) {
+            return self.say(false, "Keine Git-Historie für diese Datei", "No git history for this file", .{});
+        }
+        self.syncGit(self.frame.allocator());
+        const jump = (if (forward)
+            iro.gitdiff.nextHunk(self.d.git_marks.items, self.d.ed.cursor.line)
+        else
+            iro.gitdiff.prevHunk(self.d.git_marks.items, self.d.ed.cursor.line)) orelse {
+            return self.say(false, "Keine Änderungen seit dem letzten Commit", "No changes since the last commit", .{});
+        };
+        const line = @min(jump.line, self.d.ed.buf.lineCount() - 1);
+        self.d.ed.setCursor(.{ .line = line, .col = text.indentLen(self.d.ed.buf.line(line)) }, false);
+        self.d.follow = true;
+        self.triggerFlash(line);
+        if (jump.wrapped and jump.total > 1) {
+            if (forward) {
+                self.say(false, "Git-Änderung {d}/{d} (von vorn)", "Git change {d}/{d} (wrapped)", .{ jump.index, jump.total });
+            } else {
+                self.say(false, "Git-Änderung {d}/{d} (von hinten)", "Git change {d}/{d} (wrapped)", .{ jump.index, jump.total });
+            }
+        } else {
+            self.say(false, "Git-Änderung {d}/{d}", "Git change {d}/{d}", .{ jump.index, jump.total });
+        }
     }
 
     /// The git gutter exists only in Forge. Blade skips the git call.
@@ -3117,6 +3156,8 @@ pub const App = struct {
                     self.say(false, "Keine passende Klammer am Cursor", "No matching bracket at the cursor", .{});
                 }
             },
+            .next_change => self.jumpGitChange(true),
+            .prev_change => self.jumpGitChange(false),
             .replace => {
                 self.search_origin = if (ed.selection()) |sel| sel.start else ed.cursor;
                 self.openReplace();
@@ -5103,6 +5144,7 @@ const usage_de =
     \\  Strg+S  speichern          Strg+Z  rückgängig
     \\  Strg+Q  beenden            Strg+Y  wiederholen
     \\  Strg+F  suchen (F3 weiter) Strg+G  gehe zu Zeile (Alt+B: Gegenklammer)
+    \\  Alt+N/P nächste / vorherige Git-Änderung
     \\  Strg+C/X/V  kopieren, ausschneiden, einfügen
     \\              (ohne Markierung: die ganze Zeile)
     \\  Strg+A  alles markieren    Shift+Pfeile  markieren
@@ -5155,6 +5197,7 @@ const usage_en =
     \\  Ctrl+S  save               Ctrl+Z  undo
     \\  Ctrl+Q  quit               Ctrl+Y  redo
     \\  Ctrl+F  find (F3 next)     Ctrl+G  go to line (Alt+B: matching bracket)
+    \\  Alt+N/P next / previous git change
     \\  Ctrl+C/X/V  copy, cut, paste
     \\              (without a selection: the whole line)
     \\  Ctrl+A  select all         Shift+Arrows  select

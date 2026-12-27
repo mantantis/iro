@@ -127,6 +127,68 @@ fn markDeletion(out: []Mark, at: usize) void {
     }
 }
 
+/// True when line `i` begins a git diff hunk. Contiguous added/changed lines
+/// form a single hunk; adjacent pure-deletion markers count as their own start
+/// so they are never skipped.
+pub fn isHunkStart(m: []const Mark, i: usize) bool {
+    if (i >= m.len or m[i] == .none) return false;
+    if (i == 0 or m[i - 1] == .none) return true;
+    return (m[i] == .deleted_above or m[i] == .deleted_below) and m[i - 1] != m[i];
+}
+
+pub const HunkJump = struct {
+    /// 0-based target line of the hunk start.
+    line: usize,
+    /// 1-based index of this hunk among all hunks in the file.
+    index: usize,
+    /// Total number of hunks in the file.
+    total: usize,
+    /// True when navigation wrapped past the end or start of the file.
+    wrapped: bool,
+};
+
+/// Finds the next git hunk start strictly after `current`, wrapping to the
+/// first hunk in the file if none follows. Returns `null` when unmarked.
+pub fn nextHunk(m: []const Mark, current: usize) ?HunkJump {
+    var total: usize = 0;
+    var first_line: ?usize = null;
+    var after_line: ?usize = null;
+    var after_idx: usize = 0;
+    for (0..m.len) |i| {
+        if (!isHunkStart(m, i)) continue;
+        total += 1;
+        if (first_line == null) first_line = i;
+        if (after_line == null and i > current) {
+            after_line = i;
+            after_idx = total;
+        }
+    }
+    if (total == 0) return null;
+    if (after_line) |ln| return .{ .line = ln, .index = after_idx, .total = total, .wrapped = false };
+    return .{ .line = first_line.?, .index = 1, .total = total, .wrapped = true };
+}
+
+/// Finds the previous git hunk start strictly before `current`, wrapping to
+/// the last hunk in the file if none precedes it. Returns `null` when unmarked.
+pub fn prevHunk(m: []const Mark, current: usize) ?HunkJump {
+    var total: usize = 0;
+    var last_line: usize = 0;
+    var before_line: ?usize = null;
+    var before_idx: usize = 0;
+    for (0..m.len) |i| {
+        if (!isHunkStart(m, i)) continue;
+        total += 1;
+        last_line = i;
+        if (i < current) {
+            before_line = i;
+            before_idx = total;
+        }
+    }
+    if (total == 0) return null;
+    if (before_line) |ln| return .{ .line = ln, .index = before_idx, .total = total, .wrapped = false };
+    return .{ .line = last_line, .index = total, .total = total, .wrapped = true };
+}
+
 // ───────────── Tests ─────────────
 
 const testing = std.testing;
@@ -206,4 +268,44 @@ test "cell limit check does not overflow on huge inputs" {
     try testing.expect(exceedsCellLimit(std.math.maxInt(usize), 2));
     try testing.expect(exceedsCellLimit(2, std.math.maxInt(usize)));
     try testing.expect(exceedsCellLimit(std.math.maxInt(usize), std.math.maxInt(usize)));
+}
+
+test "nextHunk and prevHunk navigate and wrap cleanly" {
+    const clean = [_]Mark{ .none, .none, .none };
+    try testing.expect(nextHunk(&clean, 0) == null);
+    try testing.expect(prevHunk(&clean, 0) == null);
+
+    // Hunks at lines 1 (len 2), 5 (len 1), 7 (deleted_below adjacent to added at 6).
+    const m = [_]Mark{
+        .none, // 0
+        .added, // 1 -> hunk 1
+        .added, // 2
+        .none, // 3
+        .none, // 4
+        .changed, // 5 -> hunk 2
+        .none, // 6
+        .deleted_above, // 7 -> hunk 3
+    };
+
+    const n1 = nextHunk(&m, 0).?;
+    try testing.expectEqual(HunkJump{ .line = 1, .index = 1, .total = 3, .wrapped = false }, n1);
+    // Inside hunk 1 (line 1 or 2) jumps to hunk 2 (line 5).
+    const n2 = nextHunk(&m, 1).?;
+    try testing.expectEqual(HunkJump{ .line = 5, .index = 2, .total = 3, .wrapped = false }, n2);
+    const n2b = nextHunk(&m, 2).?;
+    try testing.expectEqual(HunkJump{ .line = 5, .index = 2, .total = 3, .wrapped = false }, n2b);
+    const n3 = nextHunk(&m, 5).?;
+    try testing.expectEqual(HunkJump{ .line = 7, .index = 3, .total = 3, .wrapped = false }, n3);
+    // Past the last hunk wraps back to hunk 1.
+    const n_wrap = nextHunk(&m, 7).?;
+    try testing.expectEqual(HunkJump{ .line = 1, .index = 1, .total = 3, .wrapped = true }, n_wrap);
+
+    // Backwards from line 0 wraps to hunk 3.
+    const p_wrap = prevHunk(&m, 0).?;
+    try testing.expectEqual(HunkJump{ .line = 7, .index = 3, .total = 3, .wrapped = true }, p_wrap);
+    // From middle of hunk 1 (line 2) jumps to start of hunk 1 (line 1).
+    const p_start = prevHunk(&m, 2).?;
+    try testing.expectEqual(HunkJump{ .line = 1, .index = 1, .total = 3, .wrapped = false }, p_start);
+    const p2 = prevHunk(&m, 7).?;
+    try testing.expectEqual(HunkJump{ .line = 5, .index = 2, .total = 3, .wrapped = false }, p2);
 }
