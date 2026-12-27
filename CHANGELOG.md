@@ -7,6 +7,7 @@ All notable changes to iro are documented here. The format follows
 ## [Unreleased]
 
 ### Added
+- Per-file cursor position memory: iro remembers the last line and column of each opened file in `$XDG_STATE_HOME/iro/positions` (up to 200 entries, skipping `/var/tmp` and git commit templates) and returns there on reopen. Explicit `+LINE` / `file:LINE` targets always win, and `remember_position = false` disables it.
 - Built-in Lua syntax validation in Config Guard: `.lua` files (including `hyprland.lua` and `init.lua`) and `#!/usr/bin/env lua` scripts are parsed with Lua 5.4 before saving — without executing any code — and warn with the line number on syntax errors.
 - Automatic syntax detection for piped input (`iro -`): recognizes shebangs, diffs (`git diff` / `git show`), JSON, YAML, HTML/XML and systemd units (`systemctl cat`) from their content.
 - Live selection counter in the status bar showing selected characters (and lines for multi-line selections).

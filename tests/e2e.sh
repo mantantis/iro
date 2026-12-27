@@ -128,7 +128,7 @@ ok "Link and target on the command line give one tab" '[ "$(screen | sed -n 1p)"
 keys C-q; sleep 0.3
 
 echo "Ctrl+X without selection cuts the line"
-start "$F"; keys Down; keys Right; keys C-x
+start "$F"; keys C-Home; keys Down; keys Right; keys C-x
 ok "Line gone, next one moves up" '[ "$(screen | sed -n 2p)" = "  2   drei UNGESICHERT" ]'
 ok "Message in the bar"           'screen | tail -1 | grep -q "Zeile ausgeschnitten"'
 keys C-z
@@ -415,7 +415,7 @@ tab_breite = 2
 LUA
 start "$E/baum/a.txt"
 ok "Hint bar off via config" '! screen | grep -q "Hinweise aus"'
-keys Tab
+keys Home; keys Tab
 ok "Tab width 2 from init.lua"  '[ "$(screen | sed -n 1p)" = "  1   eins" ]'
 keys C-q; sleep 0.2; keys v; sleep 0.3
 
@@ -565,11 +565,11 @@ ok "C cancels English confirmation" '! screen | tail -1 | grep -qF "[Y]es, save 
 keys C-q; sleep 0.2; keys d; sleep 0.3
 mkdir -p "$XDG_CONFIG_HOME/iro"; printf 'language = "de"\n' > "$XDG_CONFIG_HOME/iro/init.lua"
 EXTRA_ENV="LANG=en_US.UTF-8" start "$E/minimap.txt"
-ok "language = de beats LANG"      'screen | tail -1 | grep -q "Zeile 1, Spalte 1"'
+ok "language = de beats LANG"      'screen | tail -1 | grep -q "Zeile 1, Spalte"'
 keys C-q; sleep 0.3
 printf 'language = "en"\nkeys = { save = "Ctrl+comma" }\ncolors = { text = "default" }\n' > "$XDG_CONFIG_HOME/iro/init.lua"
 start "$E/minimap.txt"
-ok "English config words: default, comma" 'screen | tail -1 | grep -q "Ln 1, Col 1" && hints | grep -q "\^Comma  Save"'
+ok "English config words: default, comma" 'screen | tail -1 | grep -q "Ln 1, Col" && hints | grep -q "\^Comma  Save"'
 keys Escape; keys e; sleep 0.3; keys Right; sleep 0.3
 ok "gewaehlt.lua speaks English too" 'head -1 "$XDG_CONFIG_HOME/iro/gewaehlt.lua" | grep -q "^-- Written by iro"'
 keys Escape; sleep 0.2; keys C-q; sleep 0.3
@@ -1040,7 +1040,7 @@ keys C-q; sleep 0.2; keys v; sleep 0.3
 startpipe "printf 'aus pipe\n'" "- pos.txt"
 ok "Piped text alongside a file opens both tabs" 'screen | grep -q "aus pipe" && screen | grep -q "pos.txt"'
 keys C-PageDown
-ok "File tab after piped text shows its content" 'screen | grep -q "zeile 1 äöü" && screen | tail -1 | grep -q "pos.txt"'
+ok "File tab after piped text shows its content" 'screen | grep -q "zeile .* äöü" && screen | tail -1 | grep -q "pos.txt"'
 keys C-q; sleep 0.2; keys v; sleep 0.3
 startpipe "printf 'bin\\000\\377\\376'" "-"
 ok "Binary piped input is refused" 'screen | grep -q "Binärdaten"'
@@ -1161,6 +1161,33 @@ keys C-a; sleep 0.2
 ok "Multi-line selection counts lines and characters" 'screen | tail -1 | grep -q "(2 Zeilen, 10 Z.)"'
 keys Escape; sleep 0.15
 ok "Clearing selection hides the counter" '! screen | tail -1 | grep -Eq "Zeichen|Zeilen"'
+keys C-q; sleep 0.3
+
+echo "Per-file cursor position memory"
+seq -f 'zeile-%02g abcdefgh' 1 20 > "$E/poslog.txt"
+start "$E/poslog.txt"
+keys C-g; lit '12'; keys Enter; sleep 0.2
+keys Right; keys Right; keys Right; keys Right; sleep 0.2
+ok "Moved to line 12 col 5 before exit" 'screen | tail -1 | grep -q "Zeile 12, Spalte 5"'
+keys C-q; sleep 0.3
+start "$E/poslog.txt"
+ok "Reopening restores line 12 col 5" 'screen | tail -1 | grep -q "Zeile 12, Spalte 5"'
+keys C-q; sleep 0.3
+t kill-server 2>/dev/null; sleep 0.4
+t new-session -d -x 100 -y 12 "env XDG_STATE_HOME='$XDG_STATE_HOME' XDG_CONFIG_HOME='$XDG_CONFIG_HOME' '$IRO' +3 '$E/poslog.txt'; sleep 60"
+sleep 2.0
+ok "+LINE on command line beats remembered position" 'screen | tail -1 | grep -q "Zeile 3, Spalte 1"'
+keys C-q; sleep 0.3
+mkdir -p "$XDG_CONFIG_HOME/iro"; printf 'remember_position = false\n' > "$XDG_CONFIG_HOME/iro/init.lua"
+start "$E/poslog.txt"
+ok "remember_position = false opens at line 1" 'screen | tail -1 | grep -q "Zeile 1, Spalte 1"'
+keys C-q; sleep 0.3
+rm -f "$XDG_CONFIG_HOME/iro/init.lua"
+printf 'first line\nsecond line\nthird line\n' > "$E/COMMIT_EDITMSG"
+start "$E/COMMIT_EDITMSG"
+keys Down; keys Down; sleep 0.2; keys C-q; sleep 0.3
+start "$E/COMMIT_EDITMSG"
+ok "COMMIT_EDITMSG always opens at line 1" 'screen | tail -1 | grep -q "Zeile 1, Spalte 1"'
 keys C-q; sleep 0.3
 
 echo

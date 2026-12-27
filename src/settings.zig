@@ -126,6 +126,10 @@ const fixed = [_]Item{
         .de = "Normal-, Insert- und Visual-Modus mit hjkl, v/V, dd/yy/p, >>/<<, / und :wq. Hauptmenü bleibt auf F10.",
         .en = "Normal, Insert and Visual modes with hjkl, v/V, dd/yy/p, >>/<<, / and :wq. Main menu stays on F10.",
     } },
+    .{ .kind = .toggle, .lua = "remember_position", .label = .{ .de = "Cursorposition merken", .en = "Remember cursor position" }, .say = .{
+        .de = "Merkt sich pro Datei, wo der Cursor zuletzt stand, und springt beim nächsten Öffnen dorthin. +ZEILE gewinnt immer.",
+        .en = "Remembers where the cursor was left in each file and returns there next time. +LINE always wins.",
+    } },
     .{ .kind = .header, .label = .{ .de = "Tasten", .en = "Keys" } },
 };
 

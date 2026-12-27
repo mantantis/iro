@@ -782,6 +782,7 @@ pub const setting_aliases = [_]Alias{
     .{ .en = "config_guard", .de = "parachute" },
     .{ .en = "auto_gear", .de = "automatik" },
     .{ .en = "vim_mode", .de = "vim_modus" },
+    .{ .en = "remember_position", .de = "position_merken" },
     .{ .en = "theme", .de = "thema" },
     .{ .en = "themes", .de = "themen" },
     .{ .en = "colors", .de = "farben" },
@@ -841,6 +842,7 @@ pub const bool_settings = [_]BoolSetting{
     .{ .lua = "config_guard", .field = "config_guard" },
     .{ .lua = "auto_gear", .field = "auto_gear" },
     .{ .lua = "vim_mode", .field = "vim_mode" },
+    .{ .lua = "remember_position", .field = "remember_position" },
 };
 
 /// Settings for which iro remembers whether init.lua sets them itself.
@@ -919,6 +921,8 @@ pub const Config = struct {
     config_guard: bool = true,
     /// Optional Vim modal editing (Normal, Insert, Visual and Visual Line modes).
     vim_mode: bool = false,
+    /// Remember the last cursor line and column per file across sessions.
+    remember_position: bool = true,
     theme: Theme = .{},
     /// Name of the selected theme (`theme`).
     theme_name: []const u8 = "terminal",
@@ -1641,9 +1645,12 @@ pub const default_init_lua_de =
     \\-- Dateien, die nur du lesen darfst, und Schlüssel bekommen nie Kopien.
     \\-- history = true
     \\
-    \\-- Config Guard: bekannte Configs (fstab, sudoers, sshd, systemd, Shell, JSON, Hyprland)
+    \\-- Config Guard: bekannte Configs (fstab, sudoers, sshd, systemd, Shell, JSON, Lua, Hyprland)
     \\-- beim Speichern prüfen und bei Fehlern warnen.
     \\-- config_guard = true
+    \\
+    \\-- Letzte Cursorposition je Datei merken (beim Öffnen mit +ZEILE gewinnt +ZEILE).
+    \\-- remember_position = true
     \\
     \\-- Optik. Alles einzeln abschaltbar (false).
     \\-- icons = true           -- Nerd-Font-Symbole in Baum, Tabs und Statuszeile
@@ -1753,9 +1760,12 @@ pub const default_init_lua_en =
     \\-- Files only you may read, and keys, never get copies.
     \\-- history = true
     \\
-    \\-- Config Guard: check known configs (fstab, sudoers, sshd, systemd, shell, JSON, Hyprland)
+    \\-- Config Guard: check known configs (fstab, sudoers, sshd, systemd, shell, JSON, Lua, Hyprland)
     \\-- on save and warn before writing broken syntax.
     \\-- config_guard = true
+    \\
+    \\-- Remember the last cursor position per file (+LINE on the command line always wins).
+    \\-- remember_position = true
     \\
     \\-- Looks. Each one can be switched off (false).
     \\-- icons = true           -- Nerd Font icons in the tree, tabs and status bar

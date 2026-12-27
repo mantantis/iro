@@ -49,7 +49,7 @@ pub fn generate(arena: Allocator, cfg: *const config.Config) Allocator.Error![]c
             .{ .key = .{ .de = "gear = …", .en = "gear = …" }, .say = .{ .de = "Gear beim Start in der init.lua festlegen: \"auto\", \"blade\" oder \"forge\". Auch über Esc → Einstellungen.", .en = "Set the startup gear in init.lua: \"auto\", \"blade\" or \"forge\". Also via Esc → Settings." } },
         } },
         .{ .head = .{ .de = "Dateien", .en = "Files" }, .lines = &.{
-            .{ .cmd = .open, .say = .{ .de = "Datei suchen und öffnen. Ein paar Buchstaben des Namens reichen.", .en = "Find and open a file. A few letters of its name are enough." } },
+            .{ .cmd = .open, .say = .{ .de = "Datei suchen und öffnen. Ein paar Buchstaben des Namens reichen. iro merkt sich, in welcher Zeile du zuletzt warst.", .en = "Find and open a file. A few letters of its name are enough. iro remembers the line you left off on." } },
             .{ .cmd = .save_as, .say = .{ .de = "Unter neuem Namen speichern. Gibt es die Datei schon, fragt iro nach.", .en = "Save under a new name. If the file already exists, iro asks." } },
             .{ .cmd = .history, .say = .{ .de = "Frühere Versionen dieser Datei, die letzten 20. Enter holt eine zurück in den Text, Strg+Z macht das rückgängig.", .en = "Earlier versions of this file, the last 20. Enter brings one back into the text, Ctrl+Z undoes that." } },
             .{ .key = .{ .de = "Config Guard", .en = "Config Guard" }, .say = .{ .de = "Bekannte Configs (fstab, sudoers, sshd, systemd, Shell, JSON, Lua, Hyprland) prüft iro beim Speichern und warnt bei Fehlern.", .en = "iro checks known configs (fstab, sudoers, sshd, systemd, shell, JSON, Lua, Hyprland) on save and warns on errors." } },

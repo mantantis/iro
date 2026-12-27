@@ -421,6 +421,8 @@ pub const App = struct {
     refresh: ?*iro.index.Index = null,
     /// Recently opened files (full paths), newest first.
     recent: std.ArrayList([]u8) = .empty,
+    /// Remembered cursor positions per file (`~/.local/state/iro/positions`).
+    positions: iro.positions.PosLog = .{},
     loop: ?*Loop = null,
     /// Explicitly chosen search folder (folder at start, zoxide jump).
     search_dir: ?[]u8 = null,
@@ -459,6 +461,7 @@ pub const App = struct {
         self.stopIndexes();
         for (self.recent.items) |r| gpa.free(r);
         self.recent.deinit(gpa);
+        self.positions.deinit(gpa);
         if (self.search_dir) |d| gpa.free(d);
         self.cfg.deinit(gpa);
         self.frame.deinit();
@@ -1482,6 +1485,7 @@ pub const App = struct {
                 }
             }
         }
+        self.rememberPosition(self.d);
         const after = self.after_save;
         self.after_save = .stay;
         switch (after) {
@@ -1740,7 +1744,10 @@ pub const App = struct {
             return self.sayOom();
         };
         self.focus = .text;
-        if (!is_new) self.rememberRecent(doc.path.?);
+        if (!is_new) {
+            self.rememberRecent(doc.path.?);
+            self.restorePosition(doc);
+        }
         if (is_new and self.prompt == null and self.msg_len == 0) self.say(false, "Neue Datei", "New file", .{});
     }
 
@@ -1761,6 +1768,7 @@ pub const App = struct {
     /// unnamed file; iro stays open.
     fn closeCurrent(self: *App) void {
         const gpa = self.gpa;
+        self.rememberPosition(self.d);
         self.removeSwap(self.d);
         if (self.docs.items.len == 1) {
             var ed = Editor.init(gpa) catch return self.sayOom();
@@ -2879,6 +2887,55 @@ pub const App = struct {
             const copy_line = self.gpa.dupe(u8, line) catch return;
             self.recent.append(self.gpa, copy_line) catch return self.gpa.free(copy_line);
         }
+    }
+
+    fn loadPositions(self: *App) void {
+        var buf: [Io.Dir.max_path_bytes]u8 = undefined;
+        const file = self.statePath(&buf, "positions") orelse return;
+        const raw = Io.Dir.cwd().readFileAlloc(self.io, file, self.gpa, .limited(256 * 1024)) catch return;
+        defer self.gpa.free(raw);
+        self.positions.parse(self.gpa, raw);
+    }
+
+    fn savePositions(self: *App) void {
+        var buf: [Io.Dir.max_path_bytes]u8 = undefined;
+        const file = self.statePath(&buf, "positions") orelse return;
+        const out = self.positions.format(self.gpa) catch return;
+        defer self.gpa.free(out);
+        const cwd = Io.Dir.cwd();
+        cwd.createDirPath(self.io, std.fs.path.dirname(file) orelse return) catch return;
+        fileio.writeAtomicMode(self.io, cwd, file, out, fileio.private_file) catch {};
+    }
+
+    fn recordDocPosition(self: *App, doc: *const Doc) bool {
+        if (!self.cfg.remember_position or doc.title != null or doc.meta.disk == null) return false;
+        const path = doc.path orelse return false;
+        const c = doc.ed.cursor;
+        const col1 = iro.positions.charCol1(doc.ed.buf.line(c.line), c.col);
+        return self.positions.record(self.gpa, path, c.line + 1, col1) catch false;
+    }
+
+    fn rememberPosition(self: *App, doc: *const Doc) void {
+        if (self.recordDocPosition(doc)) self.savePositions();
+    }
+
+    fn saveAllPositions(self: *App) void {
+        var changed = false;
+        for (self.docs.items) |doc| {
+            if (self.recordDocPosition(doc)) changed = true;
+        }
+        if (changed) self.savePositions();
+    }
+
+    fn restorePosition(self: *App, doc: *Doc) void {
+        if (!self.cfg.remember_position or doc.title != null or doc.meta.disk == null or doc.start_flash) return;
+        const path = doc.path orelse return;
+        const saved = self.positions.lookup(path) orelse return;
+        const buf = &doc.ed.buf;
+        const line = @min(saved.line - 1, buf.lineCount() - 1);
+        const col = iro.cli.byteCol(buf.line(line), saved.col);
+        doc.ed.setCursor(.{ .line = line, .col = col }, false);
+        doc.follow = true;
     }
 
     fn closePalette(self: *App) void {
@@ -5399,8 +5456,10 @@ pub fn main(init: std.process.Init) !void {
     }
     if (app.start_dir) |d| app.search_dir = gpa.dupe(u8, d) catch null;
     app.loadRecent();
+    app.loadPositions();
     for (app.docs.items) |doc| if (doc.path) |path| {
         if (doc.meta.disk != null) app.rememberRecent(path);
+        app.restorePosition(doc);
     };
 
     try vx.enterAltScreen(writer);
@@ -5495,4 +5554,5 @@ pub fn main(init: std.process.Init) !void {
             break;
         };
     }
+    app.saveAllPositions();
 }
