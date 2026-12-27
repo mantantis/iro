@@ -152,6 +152,26 @@ nothing to install, nothing to update, no config archaeology after a year away.
 
 ## Installation
 
+### Pre-built binaries (Linux, zero dependencies)
+
+Static `x86_64` and `aarch64` Linux binaries (musl + embedded Lua 5.4, no runtime
+dependencies) are attached to every [GitHub Release](https://github.com/mantantis/iro/releases/latest),
+along with `SHA256SUMS` and GitHub build provenance attestations:
+
+```sh
+VERSION=v0.5.0
+curl -LO "https://github.com/mantantis/iro/releases/download/$VERSION/iro-$VERSION-x86_64-linux-musl.tar.gz"
+curl -LO "https://github.com/mantantis/iro/releases/download/$VERSION/SHA256SUMS"
+sha256sum --ignore-missing -c SHA256SUMS
+tar -xzf "iro-$VERSION-x86_64-linux-musl.tar.gz"
+install -Dm755 "iro-$VERSION-x86_64-linux-musl/iro" ~/.local/bin/iro
+```
+
+For ARM64, replace `x86_64-linux-musl` with `aarch64-linux-musl`. You can also
+verify the build provenance with `gh attestation verify iro-$VERSION-x86_64-linux-musl.tar.gz -R mantantis/iro`.
+
+### Building from source
+
 You need **Zig 0.17.x** (pinned on purpose) and **Lua 5.4**.
 
 ```sh

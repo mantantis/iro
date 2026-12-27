@@ -65,10 +65,11 @@ Contact: <mailto:mausmann.dev@proton.me> (or via GitHub, <https://github.com/man
 |---|---|---|
 | [libvaxis](https://github.com/rockorager/libvaxis) | terminal rendering, vendored in `zig-pkg/` | MIT |
 | [uucode](https://github.com/jacobsandlund/uucode) | Unicode data, vendored in `zig-pkg/` | MIT |
-| [Lua 5.4](https://www.lua.org) | configuration language, linked from the system | MIT |
+| [Lua 5.4](https://www.lua.org) | configuration language, linked from the system (or statically in release binaries) | MIT |
 
-Their license texts are in their folders under `zig-pkg/` or come with your
-system's Lua package.
+Their license texts are in their folders under `zig-pkg/`, come with your
+system's Lua package, or ship alongside static release binaries as
+`LICENSE-LUA.txt`.
 
 ---
 

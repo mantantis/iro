@@ -1,0 +1,164 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*.*.*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag to attach assets to (e.g. v0.5.0)"
+        required: true
+        type: string
+
+permissions:
+  contents: write
+  id-token: write
+  attestations: write
+
+env:
+  ZIG_VERSION: "0.17.1"
+  LUA_VERSION: "5.4.8"
+  LUA_SHA256: "4f18ddae154e793e46eeab727c59ef1c0c0c2b744e7b94219710d76f530629ae"
+
+jobs:
+  build:
+    name: Build (${{ matrix.target }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: x86_64-linux-musl
+            run_tests: true
+            expected_arch: "x86-64"
+          - target: aarch64-linux-musl
+            run_tests: false
+            expected_arch: "ARM aarch64"
+
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Determine release tag
+        id: meta
+        run: |
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            TAG="${{ inputs.tag }}"
+          else
+            TAG="${GITHUB_REF_NAME}"
+          fi
+          case "$TAG" in
+            v[0-9]*.[0-9]*.[0-9]*) ;;
+            *) echo "::error::Invalid release tag: $TAG"; exit 1 ;;
+          esac
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          echo "version=${TAG#v}" >> "$GITHUB_OUTPUT"
+
+      - name: Set up Zig ${{ env.ZIG_VERSION }}
+        uses: mlugg/setup-zig@v2
+        with:
+          version: ${{ env.ZIG_VERSION }}
+
+      - name: Fetch and verify Lua ${{ env.LUA_VERSION }} sources
+        run: |
+          curl -fsSL "https://www.lua.org/ftp/lua-${LUA_VERSION}.tar.gz" -o /tmp/lua.tar.gz
+          echo "${LUA_SHA256}  /tmp/lua.tar.gz" | sha256sum -c -
+          tar -xzf /tmp/lua.tar.gz -C /tmp
+
+      - name: Run unit tests (${{ matrix.target }})
+        if: ${{ matrix.run_tests }}
+        run: zig build test -Dtarget=${{ matrix.target }} -Dlua-src=/tmp/lua-${LUA_VERSION}/src --summary all
+
+      - name: Build static binary (${{ matrix.target }})
+        run: |
+          zig build \
+            -Dtarget=${{ matrix.target }} \
+            -Dlua-src=/tmp/lua-${LUA_VERSION}/src \
+            -Dstrip=true \
+            -p dist-build
+
+      - name: Verify binary properties and weight budget
+        run: |
+          BIN=dist-build/bin/iro
+          info=$(file "$BIN")
+          echo "$info"
+          echo "$info" | grep -q "statically linked"
+          echo "$info" | grep -q "${{ matrix.expected_arch }}"
+          size=$(stat -c %s "$BIN")
+          echo "Static stripped binary size: $size bytes ($((size / 1024)) KiB)"
+          if [ "$size" -gt 4194304 ]; then
+            echo "::error::Static binary exceeds 4 MiB budget ($size bytes)"
+            exit 1
+          fi
+          if [ "${{ matrix.run_tests }}" = "true" ]; then
+            ver=$("$BIN" --version)
+            echo "$ver"
+            echo "$ver" | grep -qF "iro ${{ steps.meta.outputs.version }} "
+            "$BIN" --health
+          fi
+
+      - name: Package release archive
+        run: |
+          PKG="iro-${{ steps.meta.outputs.tag }}-${{ matrix.target }}"
+          mkdir -p "stage/$PKG"
+          install -m 755 dist-build/bin/iro "stage/$PKG/iro"
+          install -m 644 README.md LICENSE NOTICE.md CHANGELOG.md "stage/$PKG/"
+          sed -n '/Copyright (C) 1994/,/\*\*\*\//p' "/tmp/lua-${LUA_VERSION}/src/lua.h" \
+            | sed 's/^\* *//; /^\*\*\*/d' > "stage/$PKG/LICENSE-LUA.txt"
+          mkdir -p artifacts
+          tar -C stage -czf "artifacts/${PKG}.tar.gz" "$PKG"
+          ls -lh "artifacts/${PKG}.tar.gz"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-${{ matrix.target }}
+          path: artifacts/*.tar.gz
+          if-no-files-found: error
+
+  publish:
+    name: Publish release assets
+    runs-on: ubuntu-latest
+    needs: build
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Determine release tag
+        id: meta
+        run: |
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            TAG="${{ inputs.tag }}"
+          else
+            TAG="${GITHUB_REF_NAME}"
+          fi
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+
+      - name: Generate SHA256SUMS
+        working-directory: dist
+        run: |
+          sha256sum iro-*.tar.gz > SHA256SUMS
+          cat SHA256SUMS
+
+      - name: Attest build provenance
+        uses: actions/attest-build-provenance@v2
+        with:
+          subject-path: |
+            dist/iro-*.tar.gz
+            dist/SHA256SUMS
+
+      - name: Upload assets to GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          TAG="${{ steps.meta.outputs.tag }}"
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" dist/iro-*.tar.gz dist/SHA256SUMS --clobber
+          else
+            gh release create "$TAG" dist/iro-*.tar.gz dist/SHA256SUMS \
+              --title "iro ${TAG#v}" \
+              --generate-notes
+          fi
